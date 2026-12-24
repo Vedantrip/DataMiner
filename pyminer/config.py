@@ -17,6 +17,7 @@ DEFAULT_SETTINGS = {
         "max_pages": 20,
         "max_urls": 300,
         "max_sitemaps": 25,
+        "max_follow": 20,
     },
 }
 
@@ -54,6 +55,9 @@ class Source:
     max_urls: int | None = None
     url_pattern: str = ""
     exclude_pattern: str = ""
+    # Detail pages that hold the file. Each one is opened once.
+    follow_pattern: str = ""
+    follow_limit: int | None = None
 
     @property
     def label(self) -> str:
@@ -120,6 +124,8 @@ def _parse_sources(raw_sources) -> list[Source]:
                 max_urls=item.get("max_urls"),
                 url_pattern=str(item.get("url_pattern", "") or ""),
                 exclude_pattern=str(item.get("exclude_pattern", "") or ""),
+                follow_pattern=str(item.get("follow_pattern", "") or ""),
+                follow_limit=item.get("follow_limit"),
             )
         )
     return sources

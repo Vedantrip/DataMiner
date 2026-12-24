@@ -4,8 +4,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from pyminer import cli, db, ocr, search
+from pyminer import cli, db, fetch, ocr, search, verify
 from pyminer.config import load_config
 
 
@@ -144,6 +145,76 @@ class OcrTests(unittest.TestCase):
         self.assertIsInstance(ok, bool)
         if not ok:
             self.assertTrue(message)
+
+
+class QuoteCheckTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self._tmp.name) / "data" / "test.sqlite3")
+        self.doc_id = db.upsert_document(self.conn, {
+            "url": "https://mod.gov.in/files/r.pdf",
+            "title": "Review",
+            "status": "collected",
+            "extracted_text": (
+                "[PAGE 1]\nThe audit covered the   budget.\n"
+                "[PAGE 2]\nThe navy reported a major cyber attack.\n"
+            ),
+        })
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def _code(self, quote: str, page=None) -> None:
+        db.add_evidence(self.conn, {
+            "document_id": self.doc_id, "quote": quote, "page_number": page,
+        }, "2026-01-01T00:00:00+00:00")
+
+    def test_pages_split(self):
+        pages = verify.pages_of("[PAGE 1]\nalpha\n[PAGE 2]\nbeta")
+        self.assertEqual([number for number, _ in pages], [1, 2])
+        self.assertIn("beta", pages[1][1])
+
+    def test_good_wrong_and_missing_quotes(self):
+        self._code("The audit covered the budget.", 1)   # spacing differs
+        self._code("The navy reported a major cyber attack.", 1)  # wrong page
+        self._code("This sentence is not in the file.", 2)  # missing
+        self._code("The navy reported a major cyber attack.", None)  # page not recorded
+        result = verify.check_quotes(self.conn)
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result[verify.OK], 2)
+        self.assertEqual(result[verify.WRONG_PAGE], 1)
+        self.assertEqual(result[verify.MISSING], 1)
+        wrong = [p for p in result["problems"] if p["status"] == verify.WRONG_PAGE][0]
+        self.assertEqual(wrong["found_page"], 2)
+
+    def test_document_without_text(self):
+        empty_id = db.upsert_document(self.conn, {
+            "url": "https://mod.gov.in/files/empty.pdf", "title": "Empty",
+            "status": "downloaded_no_text", "extracted_text": "",
+        })
+        db.add_evidence(self.conn, {"document_id": empty_id, "quote": "some words"},
+                        "2026-01-01T00:00:00+00:00")
+        result = verify.check_quotes(self.conn)
+        self.assertEqual(result[verify.NO_TEXT], 1)
+
+
+class RobotsRuleTests(unittest.TestCase):
+    def _allows(self, status: int) -> bool:
+        class Response:
+            status_code = status
+            text = ""
+        with mock.patch.object(fetch.requests, "get", return_value=Response()):
+            return fetch.RobotsCache("test-agent").allows("https://files.example.in/a.pdf")[0]
+
+    def test_missing_robots_txt_allows(self):
+        # A file host answers 403 for a robots.txt that is not there.
+        self.assertTrue(self._allows(403))
+        self.assertTrue(self._allows(404))
+
+    def test_rate_limit_and_server_error_block(self):
+        self.assertFalse(self._allows(429))
+        self.assertFalse(self._allows(503))
 
 
 class DomainSourceTests(unittest.TestCase):

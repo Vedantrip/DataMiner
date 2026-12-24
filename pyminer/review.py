@@ -27,14 +27,17 @@ PAGE = """<!doctype html>
 <style>
   :root { color-scheme: light; --line: #d7d7d7; --ink: #1d1d1f; --muted: #666; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--ink); }
-  header { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+         overflow-wrap: anywhere;
+         font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--ink); }
+  header { flex: 0 0 auto; display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0 8px 0 0; }
   input, select, textarea, button { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
   button { cursor: pointer; }
   button.primary { background: #1a5fb4; border-color: #1a5fb4; color: #fff; }
-  main { display: grid; grid-template-columns: 340px minmax(0, 1fr); height: calc(100vh - 58px); }
-  #list { border-right: 1px solid var(--line); overflow: auto; min-height: 0; }
+  /* The header wraps on a narrow screen, so the bar takes its real height. */
+  main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+  #list { border-right: 1px solid var(--line); overflow: auto; min-height: 0; background: #fff; }
   .item { display: block; width: 100%; text-align: left; padding: 10px 12px; border: 0;
           border-bottom: 1px solid #eee; border-radius: 0; background: #fff;
           color: inherit; font: inherit; cursor: pointer; }

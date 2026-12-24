@@ -54,6 +54,7 @@ python miner.py mine
 | --- | --- |
 | `python miner.py validate` | Check the config, domains and source URLs. No network access. |
 | `python miner.py discover` | Find document URLs from sitemaps and listing pages, and queue them. |
+| `python miner.py verify` | Check that each saved quote sits in the stored text, on the page you recorded. |
 | `python miner.py mine --discover` | Find new URLs, then collect them in the same run. |
 | `python miner.py mine` | Collect pending sources, then export. |
 | `python miner.py mine --dry-run` | List what would be collected now. |

@@ -26,6 +26,7 @@
     "pib.gov.in",
     "drdo.gov.in",
     "cag.gov.in",
+    "d1jmc0u14z2tmp.cloudfront.net",
     "srijandefence.gov.in",
     "mha.gov.in",
     "indianarmy.nic.in",
@@ -85,8 +86,11 @@
       "discover": "listing",
       "max_pages": 10,
       "exclude_pattern": "/audit-report/details/",
+      "follow_pattern": "/audit-report/details/",
+      "follow_limit": 20,
+      "url_pattern": "download_audit_report",
       "tags": ["audit", "defence"],
-      "notes": "CAG audit report listing. robots.txt allows access. Detail pages hold only a summary and a download link, so they are skipped. Add the direct report PDF URL to submit a report."
+      "notes": "CAG audit report listing. robots.txt allows access. Each detail page holds the report file, so the miner opens the page once and keeps its report link. The report files sit on d1jmc0u14z2tmp.cloudfront.net, which is CAG's own file host."
     },
     {
       "source_name": "SRIJAN Defence",

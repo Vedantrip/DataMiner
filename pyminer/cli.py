@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import db, discover, export, ocr, search
+from . import db, discover, export, ocr, search, verify
 from .classify import DEFAULT_KEYWORDS, classify
 from .config import Config, Source, is_allowed_url, load_config, normalise_host, validate_config
 from .extract import (
@@ -525,6 +525,17 @@ def cmd_review(args) -> int:
     return 0
 
 
+def cmd_verify(args) -> int:
+    cfg = load_config(args.config)
+    conn = db.connect(cfg.db_path)
+    result = verify.check_quotes(conn)
+    conn.close()
+    for line in verify.report_lines(result):
+        print(line)
+    problems = result[verify.WRONG_PAGE] + result[verify.MISSING] + result[verify.NO_TEXT]
+    return 1 if problems else 0
+
+
 def cmd_discover(args) -> int:
     cfg = load_config(args.config)
     if cfg.problems:
@@ -659,6 +670,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_ocr.add_argument("--limit", type=int, default=10)
     run_ocr.add_argument("--lang", default="eng", help="Tesseract language code")
     run_ocr.set_defaults(func=cmd_ocr)
+
+    verify_cmd = sub.add_parser("verify", help="Check that every quote is in the stored text")
+    verify_cmd.add_argument("--config", default=argparse.SUPPRESS)
+    verify_cmd.set_defaults(func=cmd_verify)
 
     search_cmd = sub.add_parser("search", help="Search stored text and see the page number")
     search_cmd.add_argument("--config", default=argparse.SUPPRESS)

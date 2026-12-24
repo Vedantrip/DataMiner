@@ -78,6 +78,52 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(discover.next_page_url("<a href='/x.pdf'>file</a>", "https://mod.gov.in/"), "")
 
 
+DETAIL_LISTING = b"""<html><body>
+  <a href="/en/audit-report/details/125">PA on Disaster Management</a>
+  <a href="/en/audit-report/details/126">Report on State Revenues</a>
+</body></html>
+"""
+
+DETAIL_PAGE = b"""<html><head><title>PA on Disaster Management</title></head><body>
+  <a href="/uploads/media/notice.pdf">Notice</a>
+  <a href="/download_audit_report/2026/car-1.pdf">PA on Disaster Management</a>
+</body></html>
+"""
+
+
+class FollowDetailTests(unittest.TestCase):
+    def test_detail_page_gives_the_report_file(self):
+        def fake(url, session, throttle, **_kwargs):
+            body = DETAIL_PAGE if "/details/" in url else DETAIL_LISTING
+            return FetchResult(ok=True, url=url, final_url=url, body=body, content_type="text/html")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sources.json"
+            path.write_text(json.dumps({
+                "settings": {"delay_seconds": 0, "discovery": {"max_pages": 2}},
+                "allowed_domains": ["cag.gov.in"],
+                "sources": [{
+                    "source_name": "CAG",
+                    "url": "https://cag.gov.in/en/audit-report",
+                    "discover": "listing",
+                    "exclude_pattern": "/audit-report/details/",
+                    "follow_pattern": "/audit-report/details/",
+                    "follow_limit": 5,
+                }],
+            }), encoding="utf-8")
+            cfg = load_config(path)
+            with mock.patch.object(discover, "fetch", side_effect=fake):
+                rows = discover.discover_source(cfg.sources[0], cfg, FakeRobots(), object(), object())
+        urls = [row["url"] for row in rows]
+        self.assertIn("https://cag.gov.in/download_audit_report/2026/car-1.pdf", urls)
+        self.assertNotIn("https://cag.gov.in/uploads/media/notice.pdf", urls)
+        self.assertFalse(any("/details/" in url for url in urls))
+
+    def test_unclear_detail_page_gives_nothing(self):
+        html = b'<a href="/uploads/media/notice.pdf">Notice</a>'
+        self.assertEqual(discover.pick_report_link(html, "https://cag.gov.in/x", ["Annual Report"]), "")
+
+
 class CandidateTests(unittest.TestCase):
     def test_keeps_pdf(self):
         self.assertTrue(discover.is_candidate(

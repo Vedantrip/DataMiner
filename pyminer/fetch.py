@@ -68,9 +68,13 @@ class RobotsCache:
             )
         except requests.RequestException as exc:
             return RobotsEntry(False, None, f"robots.txt could not be checked: {exc}", [])
-        if response.status_code == 404:
+        if response.status_code == 429:
+            return RobotsEntry(False, None, "robots.txt answered HTTP 429.", [])
+        if 400 <= response.status_code < 500:
+            # RFC 9309: a robots.txt that is not there puts no limit on the
+            # crawler. Many file hosts answer 403 for a missing file.
             return RobotsEntry(True, None, "", [])
-        if response.status_code >= 400:
+        if response.status_code >= 500:
             return RobotsEntry(False, None, f"robots.txt returned HTTP {response.status_code}.", [])
         sitemaps = []
         for line in response.text.splitlines():

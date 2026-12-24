@@ -19,6 +19,8 @@ BINARY_EXT = {
     "woff", "woff2", "ttf", "eot", "mp4", "mp3", "avi", "zip", "rar", "7z",
     "gz", "tar", "exe", "dmg", "apk",
 }
+FILE_EXT = {"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"}
+REPORT_HINT = re.compile(r"(audit[-_]?report|download[-_]?audit)", re.IGNORECASE)
 QUERY_BLOCKERS = ("q=", "search", "login", "signin", "sign-in", "logout")
 NEXT_TEXTS = {"next", "next page", "next »", "›", "»", "→", ">>", "older", "older posts"}
 # Menu and housekeeping pages that are never research documents.
@@ -96,6 +98,50 @@ def next_page_url(html: bytes | str, base_url: str) -> str:
         if text in NEXT_TEXTS:
             return urljoin(base_url, anchor["href"]).split("#")[0]
     return ""
+
+
+def file_links(html: bytes | str, base_url: str) -> list[dict]:
+    """Links on a page that point at a file, not another page."""
+    links = []
+    for link in extract_links(html, base_url):
+        filename = urlparse(link["url"]).path.rsplit("/", 1)[-1].lower()
+        ext = filename.rsplit(".", 1)[-1] if "." in filename else ""
+        if ext in FILE_EXT:
+            links.append(link)
+    return links
+
+
+def pick_report_link(html: bytes | str, base_url: str, titles=()) -> str:
+    """Pick the report file on a detail page. Return "" when unsure.
+
+    A detail page holds the report plus site links to unrelated files. Keep a
+    link only when its path looks like a report, or when its text matches the
+    title of the report.
+    """
+    wanted = [" ".join((title or "").split()).lower() for title in titles]
+    wanted = [title for title in wanted if title]
+    best_url, best_score = "", 0
+    for link in file_links(html, base_url):
+        score = 0
+        if REPORT_HINT.search(link["url"]):
+            score += 5
+        text = " ".join((link.get("title") or "").split()).lower()
+        if text and any(text in title or title in text for title in wanted):
+            score += 4
+        if score > best_score:
+            best_url, best_score = link["url"], score
+    return best_url if best_score >= 3 else ""
+
+
+def page_title(html: bytes | str) -> str:
+    match = re.search(r"<title[^>]*>(.*?)</title>", _as_text(html), re.IGNORECASE | re.DOTALL)
+    return " ".join(match.group(1).split()) if match else ""
+
+
+def _as_text(html: bytes | str) -> str:
+    if isinstance(html, bytes):
+        return html.decode("utf-8", errors="replace")
+    return html
 
 
 def is_candidate(
@@ -205,6 +251,8 @@ def listing_urls(
     session,
     throttle: HostThrottle,
     max_pages: int,
+    follow_re: re.Pattern | None = None,
+    follow_limit: int = 0,
 ) -> list[dict]:
     """Walk a listing page and its 'next' pages, collecting document links."""
     include_re = _compile(source.url_pattern)
@@ -212,6 +260,7 @@ def listing_urls(
     seen_pages: set[str] = set()
     queue = [source.url]
     found: dict[str, dict] = {}
+    follow: dict[str, dict] = {}
 
     while queue and len(seen_pages) < max_pages:
         page = queue.pop(0)
@@ -239,6 +288,11 @@ def listing_urls(
                 and _same_site(url, result.final_url)
             ):
                 url = "https://" + url[len("http://"):]
+            if follow_re is not None and follow_re.search(url):
+                # A detail page. Its file link is read once, below.
+                if is_allowed_url(url, cfg.allowed_domains)[0]:
+                    follow.setdefault(url, {**link, "url": url})
+                continue
             if not is_candidate(url, cfg.allowed_domains, source.url, include_re, exclude_re):
                 continue
             found.setdefault(url, {**link, "url": url})
@@ -248,6 +302,26 @@ def listing_urls(
             ok_next, _ = is_allowed_url(nxt, cfg.allowed_domains)
             if ok_next:
                 queue.append(nxt)
+
+    # Open each detail page once and keep the report file it holds.
+    for url in list(follow)[: max(0, int(follow_limit))]:
+        if not robots.allows(url)[0]:
+            continue
+        detail = fetch(
+            url, session, throttle,
+            timeout=float(cfg.settings["timeout"]),
+            max_bytes=int(cfg.settings["max_bytes"]),
+            max_retries=int(cfg.settings["max_retries"]),
+        )
+        if not detail.ok:
+            continue
+        titles = [follow[url].get("title", ""), page_title(detail.body)]
+        file_url = pick_report_link(detail.body, detail.final_url, titles)
+        if not file_url:
+            continue
+        name = " ".join((titles[0] or titles[1] or "").split())[:300]
+        if is_candidate(file_url, cfg.allowed_domains, source.url, include_re, None):
+            found.setdefault(file_url, {"url": file_url, "title": name})
     return list(found.values())
 
 
@@ -267,7 +341,11 @@ def discover_source(
             if is_candidate(url, cfg.allowed_domains, source.url):
                 links.append({"url": url, "title": ""})
     if mode in {"auto", "listing"} and (mode == "listing" or not links):
-        links.extend(listing_urls(source, cfg, robots, session, throttle, max_pages))
+        links.extend(listing_urls(
+            source, cfg, robots, session, throttle, max_pages,
+            follow_re=_compile(source.follow_pattern),
+            follow_limit=int(source.follow_limit or cfg.discovery.get("max_follow", 20)),
+        ))
 
     terms = keyword_terms(cfg)
     unique: dict[str, dict] = {}
