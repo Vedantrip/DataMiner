@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import db
+from . import cite, db, matrix
 
 REGISTER_COLUMNS = (
     "id, source_name, source_type, url, final_url, title, issuer, document_type, "
@@ -78,6 +78,9 @@ def export_all(conn: sqlite3.Connection, export_dir: Path) -> dict[str, Path]:
         sheet_path, index=False, encoding="utf-8-sig"
     )
     written["coding_sheet"] = sheet_path
+
+    written.update(cite.write(conn, export_dir))
+    written.update(matrix.write(conn, export_dir))
 
     summary_path = export_dir / "summary.json"
     summary_path.write_text(

@@ -586,7 +586,11 @@ def cmd_stats(args) -> int:
             continue
         print(f"\n{label}:")
         for row in rows:
-            name = row.get("status") or row.get("source_name") or row.get("document_type") or row.get("categories")
+            name = next(
+                (row[key] for key in ("status", "source_name", "document_type",
+                                      "categories", "evidence_type") if row.get(key)),
+                "(none)",
+            )
             print(f"  {str(name)[:60]:60} {row['count']}")
     conn.close()
     return 0

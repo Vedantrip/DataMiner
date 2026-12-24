@@ -113,7 +113,8 @@ RECORD_FIELDS = (
     "status", "duplicate_of", "notes",
 )
 
-DONE_STATUSES = {"collected", "downloaded_no_text", "duplicate"}
+# Statuses that mean the file was stored. needs_ocr is stored, with text to review.
+DONE_STATUSES = {"collected", "downloaded_no_text", "needs_ocr", "duplicate"}
 
 
 def connect(db_path: Path) -> sqlite3.Connection:

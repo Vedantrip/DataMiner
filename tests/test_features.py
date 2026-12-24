@@ -121,6 +121,17 @@ class OcrTests(unittest.TestCase):
         self.assertTrue(result["needs_ocr"])
         self.assertEqual(result["score"], 0.0)
 
+    def test_page_with_numbers_is_not_a_scan(self):
+        # A real policy page holds digits, dates and rules. That must not look
+        # like a scanned page: the word ratio drops, but the text is clean.
+        text = "[PAGE 1]\n" + (
+            "Rule 4.2: CERT-In audits 2024-25 shall cover 12 systems. "
+            "The entity must report within 6 hours (see 3.1). "
+        ) * 10
+        result = ocr.text_quality(text, 1)
+        self.assertFalse(result["needs_ocr"])
+        self.assertGreater(result["letter_ratio"], 0.5)
+
     def test_readable_text_is_fine(self):
         text = ("The committee reviewed the cyber security plan and the budget "
                 "for the next year. ") * 40

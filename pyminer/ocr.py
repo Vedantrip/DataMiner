@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 
 MIN_CHARS_PER_PAGE = 120
-MIN_WORD_RATIO = 0.45
+# Share of characters that must be letters. Clean prose sits near 0.7 to 0.8.
+# A scan with broken text falls below 0.55.
+MIN_LETTER_RATIO = 0.55
 
 
 def text_quality(text: str, pages: int) -> dict:
@@ -14,6 +16,7 @@ def text_quality(text: str, pages: int) -> dict:
     words = len(re.findall(r"[A-Za-z\u0900-\u097f]{3,}", text))
     total = len(text)
     word_ratio = (words * 3) / total if total else 0.0
+    letter_ratio = letters / total if total else 0.0
     chars_per_page = total / pages if pages else total
     replacement_ratio = text.count("\ufffd") / total if total else 0.0
     score = 0.0
@@ -23,13 +26,14 @@ def text_quality(text: str, pages: int) -> dict:
         score += (1.0 - min(1.0, replacement_ratio * 20)) * 0.1
     needs_ocr = pages > 0 and (
         chars_per_page < MIN_CHARS_PER_PAGE
-        or word_ratio < MIN_WORD_RATIO
+        or letter_ratio < MIN_LETTER_RATIO
         or replacement_ratio > 0.02
     )
     return {
         "score": round(score, 3),
         "chars_per_page": round(chars_per_page, 1),
         "word_ratio": round(word_ratio, 3),
+        "letter_ratio": round(letter_ratio, 3),
         "letters": letters,
         "needs_ocr": bool(needs_ocr),
     }

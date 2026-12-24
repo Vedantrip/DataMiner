@@ -26,7 +26,13 @@
     "pib.gov.in",
     "drdo.gov.in",
     "cag.gov.in",
-    "srijandefence.gov.in"
+    "srijandefence.gov.in",
+    "mha.gov.in",
+    "indianarmy.nic.in",
+    "indianairforce.nic.in",
+    "bsf.gov.in",
+    "crpf.gov.in",
+    "cybercrime.gov.in"
   ],
   "sources": [
     {
@@ -78,8 +84,9 @@
       "url": "https://cag.gov.in/en/audit-report",
       "discover": "listing",
       "max_pages": 10,
+      "exclude_pattern": "/audit-report/details/",
       "tags": ["audit", "defence"],
-      "notes": "CAG audit report listing. robots.txt allows access."
+      "notes": "CAG audit report listing. robots.txt allows access. Detail pages hold only a summary and a download link, so they are skipped. Add the direct report PDF URL to submit a report."
     },
     {
       "source_name": "SRIJAN Defence",
@@ -89,6 +96,68 @@
       "max_pages": 5,
       "tags": ["defence", "supply_chain"],
       "notes": "SRIJAN indigenisation portal homepage."
+    },
+    {
+      "source_name": "Ministry of Home Affairs",
+      "source_type": "listing_page",
+      "url": "https://mha.gov.in/",
+      "discover": "listing",
+      "max_pages": 10,
+      "tags": ["home_affairs", "cybersecurity", "policy"],
+      "notes": "MHA homepage and documents. robots.txt allows access. Cyber and internal security policy sits here."
+    },
+    {
+      "source_name": "Indian Army documents",
+      "source_type": "listing_page",
+      "url": "https://indianarmy.nic.in/",
+      "discover": "listing",
+      "max_pages": 5,
+      "tags": ["defence", "army"],
+      "notes": "Indian Army homepage and document links. robots.txt returns 404, so access is open."
+    },
+    {
+      "source_name": "Indian Air Force publications",
+      "source_type": "listing_page",
+      "url": "https://indianairforce.nic.in/",
+      "discover": "listing",
+      "max_pages": 2,
+      "tags": ["defence", "air_force"],
+      "notes": "IAF homepage. It is large, so keep max_pages low. Doctrine and appendix PDFs link from here."
+    },
+    {
+      "source_name": "Indian Air Force doctrine PDF",
+      "source_type": "document",
+      "url": "https://indianairforce.nic.in/Resources/pdf/header/latest-Doctrine-22-Feb.pdf",
+      "discover": "none",
+      "tags": ["defence", "air_force", "doctrine"],
+      "notes": "IAF doctrine PDF, linked from the IAF homepage. Verify the URL before use."
+    },
+    {
+      "source_name": "Border Security Force",
+      "source_type": "listing_page",
+      "url": "https://bsf.gov.in/",
+      "discover": "listing",
+      "max_pages": 5,
+      "tags": ["defence", "border"],
+      "notes": "BSF homepage. robots.txt returns 404, so access is open."
+    },
+    {
+      "source_name": "Central Reserve Police Force",
+      "source_type": "listing_page",
+      "url": "https://crpf.gov.in/",
+      "discover": "listing",
+      "max_pages": 5,
+      "tags": ["defence", "internal_security"],
+      "notes": "CRPF homepage. robots.txt allows access."
+    },
+    {
+      "source_name": "National Cyber Crime Reporting Portal",
+      "source_type": "listing_page",
+      "url": "https://cybercrime.gov.in/",
+      "discover": "listing",
+      "max_pages": 3,
+      "tags": ["cybersecurity", "cybercrime"],
+      "notes": "Public awareness and advisory pages only. The reporting forms need a login, so the tool does not touch them."
     },
     {
       "source_name": "PIB press releases",

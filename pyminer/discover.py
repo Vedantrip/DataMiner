@@ -231,9 +231,17 @@ def listing_urls(
             continue
         for link in extract_links(result.body, result.final_url):
             url = link["url"]
+            # Some pages link to their own host with plain http, which often
+            # times out. Use https when the page itself was served over https.
+            if (
+                url.startswith("http://")
+                and result.final_url.startswith("https://")
+                and _same_site(url, result.final_url)
+            ):
+                url = "https://" + url[len("http://"):]
             if not is_candidate(url, cfg.allowed_domains, source.url, include_re, exclude_re):
                 continue
-            found.setdefault(url, link)
+            found.setdefault(url, {**link, "url": url})
 
         nxt = next_page_url(result.body, result.final_url)
         if nxt and _same_site(nxt, source.url) and nxt not in seen_pages:

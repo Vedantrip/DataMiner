@@ -75,7 +75,7 @@ python miner.py mine
 | `python miner.py search-index` | Rebuild the full-text search index. |
 | `python miner.py ocr --limit 5` | Read scanned PDFs again with OCR. Needs the Tesseract program. |
 | `python miner.py discover --domains` | Also seed discovery from the root page of every allowlisted domain. |
-| `python miner.py export` | Rebuild the export files from the database. |
+| `python miner.py export` | Rebuild all export files, including citations and the evidence matrix. |
 | `python miner.py stats` | Counts by status, source, type, category and evidence code. |
 
 `python miner.py` with no arguments still collects and exports, as before.
@@ -136,6 +136,20 @@ Evidence types: `reported_incident`, `controlled_demonstration`, `policy_stateme
 
 Each code keeps the quote, the page, the evidence type and the coder name in the `evidence` table. A document can hold many codes; a quote can only be counted once by a human reader.
 
+## Citations and evidence matrix
+
+`python miner.py export` writes two citation files from the coding sheet:
+
+- `citations.md` holds one entry per code: a short key, the page, the type, the theme, the quote and a full reference.
+- `references.bib` holds one BibTeX entry per cited document. Use it in Zotero, Mendeley or LaTeX.
+
+A key looks like `certin-2025-technicalguidelines`. All codes from one document share a key.
+A document with no date in the file name, the page or the title page gets `nd`, and its reference shows `(n.d.)`.
+
+Page numbers are PDF page numbers, not the number printed on the page. A cover page moves the two apart. Check the page in a PDF viewer before you publish a quote.
+
+The same export writes `evidence_matrix.csv` and `evidence_matrix.md`. The matrix counts codes per theme and evidence type. It shows which themes have one code only, so you can see thin evidence before you draw a conclusion.
+
 ## Search
 
 `python miner.py search "word or phrase"` uses SQLite FTS5 over the stored text. Each hit shows a snippet and the page number, taken from the `[PAGE n]` markers that the PDF reader writes.
@@ -144,7 +158,7 @@ Run `python miner.py search-index` after a large import if the results look stal
 
 ## OCR for scanned PDFs
 
-A PDF that has almost no text per page is stored with status `needs_ocr`.
+A PDF with almost no text per page, or with text that is mostly broken characters, is stored with status `needs_ocr`. The check counts letters, not digits, so a normal policy page with tables and dates is not treated as a scan.
 
 1. Install the Tesseract program: https://github.com/UB-Mannheim/tesseract/wiki
 2. Install the Python packages: `pip install -r requirements.txt`
@@ -170,7 +184,7 @@ Without Tesseract, the `ocr` command prints what is missing and stops.
 
 `keywords.json` holds the categories, their terms and their weights. Edit it to change coding rules without touching code. Terms match whole words only, so `audit` does not match `audits` inside another word, and hyphen/space variants are counted together.
 
-The starter list has CERT-In advisories, Digital Sansad Lok Sabha questions, the Parliament Digital Library, and the Ministry of Defence annual reports for 2024-25 and 2023-24.
+The starter list has CERT-In advisories, Digital Sansad Lok Sabha questions, the Parliament Digital Library, and the Ministry of Defence annual reports for 2024-25 and 2023-24. It also holds listing pages for the Ministry of Home Affairs, the Indian Army, the Indian Air Force, the Border Security Force, the Central Reserve Police Force, DRDO, the Department of Defence Production, SRIJAN Defence and CAG. The allowlist currently covers 16 domains. PIB, DESW and MeitY are not on it, because their `robots.txt` returns 403 and the tool fails closed.
 
 ## Outputs
 
@@ -181,6 +195,10 @@ The starter list has CERT-In advisories, Digital Sansad Lok Sabha questions, the
 - `data/exports/documents_by_category.csv` — one row per document-category pair, with score
 - `data/exports/quality_report.csv` — documents that need a human look
 - `data/exports/coding_sheet.csv` — one row per evidence code: quote, page, type, coder
+- `data/exports/citations.md` — one reference per code, with the quote, the page and the access date
+- `data/exports/references.bib` — BibTeX entries for the documents that carry codes
+- `data/exports/evidence_matrix.csv` — counts per theme and evidence type
+- `data/exports/evidence_matrix.md` — the same matrix as a Markdown table
 - `data/exports/summary.json` — counts by status, source, type, category and evidence code
 
 ## Document status
@@ -225,5 +243,5 @@ python -m unittest discover -s tests -v
 2. Extend the review screen with a second coder and a check for disputed codes.
 3. Add a controlled parliamentary question/answer import workflow.
 4. Add defence AI project and procurement category coding with a reviewed taxonomy.
-5. Add international country-policy comparison and a citation export (BibTeX, RIS).
+5. Add international country-policy comparison and a RIS citation export.
 6. Add near-duplicate detection and a change check for pages that are updated in place.
