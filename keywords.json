@@ -1,0 +1,41 @@
+{
+  "categories": {
+    "agentic_ai": {
+      "weight": 1.0,
+      "terms": [
+        "agentic ai", "ai agent", "autonomous agent", "multi-agent",
+        "agentic", "tool use", "agent autonomy"
+      ]
+    },
+    "cybersecurity": {
+      "weight": 1.0,
+      "terms": [
+        "cybersecurity", "cyber security", "cyber attack", "cyber incident",
+        "information security", "ransomware", "malware", "vulnerability",
+        "critical information infrastructure", "cert-in", "nciipc"
+      ]
+    },
+    "defence_ai": {
+      "weight": 1.0,
+      "terms": [
+        "artificial intelligence", "machine learning", "ai in defence",
+        "defence ai", "defense ai", "autonomous systems", "drdo",
+        "indian army", "armed forces", "defence cyber", "military ai"
+      ]
+    },
+    "policy_governance": {
+      "weight": 0.8,
+      "terms": [
+        "guidelines", "framework", "policy", "audit", "governance",
+        "risk management", "standard", "compliance", "preparedness"
+      ]
+    },
+    "supply_chain": {
+      "weight": 1.0,
+      "terms": [
+        "supply chain", "vendor", "procurement", "supplier",
+        "indigenisation", "srijan", "defence industry"
+      ]
+    }
+  }
+}

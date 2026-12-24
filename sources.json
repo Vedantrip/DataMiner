@@ -1,4 +1,21 @@
 {
+  "settings": {
+    "workers": 4,
+    "delay_seconds": 2.0,
+    "timeout": 25,
+    "max_bytes": 36700160,
+    "max_retries": 2,
+    "keywords_file": "keywords.json",
+    "user_agent": "AcademicResearchMiner/0.2 (public-source research; contact: researcher)",
+    "discovery": {
+      "mode": "auto",
+      "max_pages": 20,
+      "max_urls": 300,
+      "max_sitemaps": 25,
+      "require_approval": false,
+      "scan_all_domains": false
+    }
+  },
   "allowed_domains": [
     "cert-in.org.in",
     "sansad.in",
@@ -16,30 +33,95 @@
       "source_name": "CERT-In advisories",
       "source_type": "listing_page",
       "url": "https://www.cert-in.org.in/s2cMainServlet?pageid=PUBADVLIST",
+      "discover": "listing",
+      "max_pages": 10,
+      "tags": ["cybersecurity"],
       "notes": "Official CERT-In public advisory listing. Review site policies before scaling collection."
     },
     {
       "source_name": "Digital Sansad Lok Sabha questions and answers",
       "source_type": "discovery_page",
       "url": "https://sansad.in/ls/questions/questions-and-answers",
-      "notes": "Search portal may render results dynamically. Use it to locate relevant records and add direct public document URLs to the queue."
+      "discover": "none",
+      "tags": ["parliament"],
+      "notes": "Search portal renders results with JavaScript. Discovery finds menu links only, so add direct document URLs instead."
     },
     {
       "source_name": "Parliament Digital Library",
       "source_type": "discovery_page",
       "url": "https://elibrary.sansad.in/",
-      "notes": "Searchable parliamentary document collection; add individual public document URLs after discovery."
+      "discover": "none",
+      "tags": ["parliament"],
+      "notes": "Search results are built by JavaScript; discovery finds no document links from the shell page."
+    },
+    {
+      "source_name": "DRDO documents",
+      "source_type": "listing_page",
+      "url": "https://drdo.gov.in/drdo/documents",
+      "discover": "auto",
+      "max_pages": 5,
+      "tags": ["defence", "drdo"],
+      "notes": "DRDO documents and downloads page. Has no sitemap, so discovery reads the page links."
+    },
+    {
+      "source_name": "Department of Defence Production",
+      "source_type": "listing_page",
+      "url": "https://ddpmod.gov.in/",
+      "discover": "listing",
+      "max_pages": 10,
+      "tags": ["defence", "procurement"],
+      "notes": "Homepage of DDP. Redirects to www.ddpmod.gov.in/hi. No public sitemap."
+    },
+    {
+      "source_name": "CAG audit reports",
+      "source_type": "listing_page",
+      "url": "https://cag.gov.in/en/audit-report",
+      "discover": "listing",
+      "max_pages": 10,
+      "tags": ["audit", "defence"],
+      "notes": "CAG audit report listing. robots.txt allows access."
+    },
+    {
+      "source_name": "SRIJAN Defence",
+      "source_type": "listing_page",
+      "url": "https://srijandefence.gov.in/",
+      "discover": "listing",
+      "max_pages": 5,
+      "tags": ["defence", "supply_chain"],
+      "notes": "SRIJAN indigenisation portal homepage."
+    },
+    {
+      "source_name": "PIB press releases",
+      "source_type": "listing_page",
+      "url": "https://pib.gov.in/allRel.aspx",
+      "discover": "listing",
+      "enabled": false,
+      "tags": ["press_release"],
+      "notes": "Disabled: pib.gov.in returns HTTP 403 for robots.txt and for pages, so the tool cannot verify access. Get written permission or use a published data feed."
+    },
+    {
+      "source_name": "Department of Ex-Servicemen Welfare",
+      "source_type": "listing_page",
+      "url": "https://desw.gov.in/",
+      "discover": "listing",
+      "enabled": false,
+      "tags": ["defence", "welfare"],
+      "notes": "Disabled: desw.gov.in returns HTTP 403 for robots.txt, so the tool fails closed. The homepage does answer direct requests; ask the site owner before collecting."
     },
     {
       "source_name": "Ministry of Defence Annual Report 2024-25",
       "source_type": "document",
       "url": "https://mod.gov.in/sites/default/files/Annual-Report-of-MoD-2024-25.pdf",
+      "discover": "none",
+      "tags": ["annual_report", "defence"],
       "notes": "Official annual report PDF. Verify availability and current URL before use."
     },
     {
       "source_name": "Ministry of Defence Annual Report 2023-24",
       "source_type": "document",
       "url": "https://mod.gov.in/sites/default/files/AR_2023-24-new-23-9-2025.pdf",
+      "discover": "none",
+      "tags": ["annual_report", "defence"],
       "notes": "Official annual report PDF. Verify availability and current URL before use."
     }
   ]

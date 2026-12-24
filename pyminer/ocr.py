@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+MIN_CHARS_PER_PAGE = 120
+MIN_WORD_RATIO = 0.45
+
+
+def text_quality(text: str, pages: int) -> dict:
+    """Measure how readable the extracted text is. Low values suggest a scan."""
+    text = text or ""
+    letters = sum(1 for char in text if char.isalpha())
+    words = len(re.findall(r"[A-Za-z\u0900-\u097f]{3,}", text))
+    total = len(text)
+    word_ratio = (words * 3) / total if total else 0.0
+    chars_per_page = total / pages if pages else total
+    replacement_ratio = text.count("\ufffd") / total if total else 0.0
+    score = 0.0
+    if total:
+        score = min(1.0, chars_per_page / 800.0) * 0.5
+        score += min(1.0, word_ratio / 0.5) * 0.4
+        score += (1.0 - min(1.0, replacement_ratio * 20)) * 0.1
+    needs_ocr = pages > 0 and (
+        chars_per_page < MIN_CHARS_PER_PAGE
+        or word_ratio < MIN_WORD_RATIO
+        or replacement_ratio > 0.02
+    )
+    return {
+        "score": round(score, 3),
+        "chars_per_page": round(chars_per_page, 1),
+        "word_ratio": round(word_ratio, 3),
+        "letters": letters,
+        "needs_ocr": bool(needs_ocr),
+    }
+
+
+def ocr_available() -> tuple[bool, str]:
+    try:
+        import pytesseract  # noqa: F401
+        import pymupdf  # noqa: F401
+    except ImportError as exc:
+        return False, (
+            f"OCR needs PyMuPDF and pytesseract ({exc}). Run: pip install -r requirements.txt"
+        )
+    try:
+        import pytesseract
+
+        pytesseract.get_tesseract_version()
+    except Exception:
+        return False, (
+            "The Tesseract program is not installed or not on PATH. "
+            "Install it from https://github.com/UB-Mannheim/tesseract/wiki, then try again."
+        )
+    return True, ""
+
+
+def ocr_pdf(path: Path, *, lang: str = "eng", dpi: int = 200, max_pages: int | None = None) -> tuple[str, int, str]:
+    """Read a PDF again with OCR. Returns (text, pages, error)."""
+    ok, message = ocr_available()
+    if not ok:
+        return "", 0, message
+    try:
+        import pymupdf
+        import pytesseract
+        from PIL import Image
+        import io
+    except ImportError as exc:
+        return "", 0, f"OCR import failed: {exc}"
+
+    chunks = []
+    pages = 0
+    try:
+        with pymupdf.open(path) as doc:
+            pages = doc.page_count
+            limit = min(pages, max_pages) if max_pages else pages
+            for page_no in range(limit):
+                page = doc.load_page(page_no)
+                pixmap = page.get_pixmap(dpi=dpi)
+                image = Image.open(io.BytesIO(pixmap.tobytes("png")))
+                text = pytesseract.image_to_string(image, lang=lang)
+                if text.strip():
+                    chunks.append(f"\n[PAGE {page_no + 1}]\n{text}")
+    except Exception as exc:
+        return "\n".join(chunks), pages, f"OCR failed: {exc}"
+    return "\n".join(chunks), pages, ""

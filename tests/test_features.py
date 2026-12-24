@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from pyminer import cli, db, ocr, search
+from pyminer.config import load_config
+
+
+def _config(root: Path, *, require_approval: bool = False) -> Path:
+    path = root / "sources.json"
+    path.write_text(json.dumps({
+        "settings": {"delay_seconds": 0,
+                     "discovery": {"require_approval": require_approval}},
+        "allowed_domains": ["mod.gov.in", "cert-in.org.in"],
+        "sources": [{"source_name": "MoD", "url": "https://mod.gov.in/list"}],
+    }), encoding="utf-8")
+    return path
+
+
+def _queue_row(url: str, score: float = 5.0) -> dict:
+    return {
+        "url": url, "host": url.split("/")[2], "source_name": "MoD",
+        "found_via": "listing", "title": "T", "score": score,
+    }
+
+
+class QueueGateTests(unittest.TestCase):
+    def test_require_approval_hides_new_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "data" / "test.sqlite3")
+            db.upsert_discovered(conn, [
+                _queue_row("https://mod.gov.in/files/a.pdf", 9),
+                _queue_row("https://mod.gov.in/files/b.pdf", 3),
+            ], "2026-01-01T00:00:00+00:00")
+            self.assertEqual(len(db.pending_discovered(conn)), 2)
+            self.assertEqual(len(db.pending_discovered(conn, require_approval=True)), 0)
+
+            changed = db.set_queue_decisions(
+                conn, approve=True, pattern="a.pdf", min_score=1.0)
+            self.assertEqual(changed, 1)
+            approved = db.pending_discovered(conn, require_approval=True)
+            self.assertEqual([row["url"] for row in approved],
+                             ["https://mod.gov.in/files/a.pdf"])
+            conn.close()
+
+    def test_reject_and_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "data" / "test.sqlite3")
+            db.upsert_discovered(conn, [
+                _queue_row("https://mod.gov.in/files/a.pdf"),
+                _queue_row("https://mod.gov.in/files/b.pdf"),
+            ], "2026-01-01T00:00:00+00:00")
+            db.set_queue_decisions(conn, approve=False, pattern="b.pdf")
+            summary = db.queue_summary(conn)
+            self.assertEqual(summary["new"], 2)
+            self.assertEqual(summary["rejected"], 1)
+            self.assertEqual(summary["pending"], 1)
+            self.assertEqual([r["url"] for r in db.queue_rows(conn, "rejected")],
+                             ["https://mod.gov.in/files/b.pdf"])
+            self.assertEqual(len(db.queue_rows(conn, "approved")), 0)
+            conn.close()
+
+    def test_mine_gate_blocks_unapproved_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = _config(root, require_approval=True)
+            conn = db.connect(root / "data" / "research_miner.sqlite3")
+            db.upsert_discovered(conn, [_queue_row("https://mod.gov.in/files/x.pdf")],
+                                 "2026-01-01T00:00:00+00:00")
+            conn.close()
+            cfg = load_config(path)
+            args = cli.build_parser().parse_args(["mine", "--dry-run", "--no-discovered"])
+            args.no_discovered = False
+            conn = db.connect(cfg.db_path)
+            try:
+                blocked = [s.url for s in cli.select_sources(cfg, args, conn)]
+                self.assertNotIn("https://mod.gov.in/files/x.pdf", blocked)
+                db.set_queue_decisions(conn, approve=True)
+                urls = [s.url for s in cli.select_sources(cfg, args, conn)]
+                self.assertIn("https://mod.gov.in/files/x.pdf", urls)
+            finally:
+                conn.close()
+
+
+class SearchTests(unittest.TestCase):
+    def test_page_number_and_snippet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "data" / "test.sqlite3")
+            text = (
+                "[PAGE 1]\nThis report covers the annual review of the ministry.\n"
+                "[PAGE 2]\nThe navy reported a major cyber attack on its network.\n"
+            )
+            db.upsert_document(conn, {
+                "url": "https://mod.gov.in/files/r.pdf",
+                "title": "Review",
+                "status": "collected",
+                "extracted_text": text,
+                "extracted_chars": len(text),
+            })
+            self.assertEqual(search.build_index(conn), 1)
+            hits = search.search_documents(conn, "cyber attack")
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["page_number"], 2)
+            self.assertIn("cyber attack", hits[0]["snippet"].lower())
+            self.assertEqual(search.search_documents(conn, "missingword"), [])
+            conn.close()
+
+    def test_page_of(self):
+        text = "[PAGE 1]\nalpha\n[PAGE 2]\nbeta\n"
+        self.assertEqual(search.page_of(text, 0), None)
+        self.assertEqual(search.page_of(text, text.index("alpha")), 1)
+        self.assertEqual(search.page_of(text, text.index("beta")), 2)
+
+
+class OcrTests(unittest.TestCase):
+    def test_empty_scan_needs_ocr(self):
+        result = ocr.text_quality("", 10)
+        self.assertTrue(result["needs_ocr"])
+        self.assertEqual(result["score"], 0.0)
+
+    def test_readable_text_is_fine(self):
+        text = ("The committee reviewed the cyber security plan and the budget "
+                "for the next year. ") * 40
+        result = ocr.text_quality(text, 1)
+        self.assertFalse(result["needs_ocr"])
+        self.assertGreater(result["score"], 0.5)
+
+    def test_ocr_available_reports_reason(self):
+        ok, message = ocr.ocr_available()
+        self.assertIsInstance(ok, bool)
+        if not ok:
+            self.assertTrue(message)
+
+
+class DomainSourceTests(unittest.TestCase):
+    def test_uncovered_domain_becomes_seed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config(_config(Path(tmp)))
+            urls = [source.url for source in cli.domain_sources(cfg)]
+            self.assertIn("https://cert-in.org.in/", urls)
+            self.assertNotIn("https://mod.gov.in/", urls)
+
+
+if __name__ == "__main__":
+    unittest.main()
