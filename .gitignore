@@ -1,0 +1,10 @@
+# Python environment and cache files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Generated research data
+data/raw/
+data/exports/
+data/*.sqlite3

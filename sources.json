@@ -1,0 +1,46 @@
+{
+  "allowed_domains": [
+    "cert-in.org.in",
+    "sansad.in",
+    "elibrary.sansad.in",
+    "mod.gov.in",
+    "ddpmod.gov.in",
+    "desw.gov.in",
+    "pib.gov.in",
+    "drdo.gov.in",
+    "cag.gov.in",
+    "srijandefence.gov.in"
+  ],
+  "sources": [
+    {
+      "source_name": "CERT-In advisories",
+      "source_type": "listing_page",
+      "url": "https://www.cert-in.org.in/s2cMainServlet?pageid=PUBADVLIST",
+      "notes": "Official CERT-In public advisory listing. Review site policies before scaling collection."
+    },
+    {
+      "source_name": "Digital Sansad Lok Sabha questions and answers",
+      "source_type": "discovery_page",
+      "url": "https://sansad.in/ls/questions/questions-and-answers",
+      "notes": "Search portal may render results dynamically. Use it to locate relevant records and add direct public document URLs to the queue."
+    },
+    {
+      "source_name": "Parliament Digital Library",
+      "source_type": "discovery_page",
+      "url": "https://elibrary.sansad.in/",
+      "notes": "Searchable parliamentary document collection; add individual public document URLs after discovery."
+    },
+    {
+      "source_name": "Ministry of Defence Annual Report 2024-25",
+      "source_type": "document",
+      "url": "https://mod.gov.in/sites/default/files/Annual-Report-of-MoD-2024-25.pdf",
+      "notes": "Official annual report PDF. Verify availability and current URL before use."
+    },
+    {
+      "source_name": "Ministry of Defence Annual Report 2023-24",
+      "source_type": "document",
+      "url": "https://mod.gov.in/sites/default/files/AR_2023-24-new-23-9-2025.pdf",
+      "notes": "Official annual report PDF. Verify availability and current URL before use."
+    }
+  ]
+}
