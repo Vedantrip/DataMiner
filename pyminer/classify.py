@@ -42,6 +42,10 @@ DEFAULT_KEYWORDS: dict[str, dict] = {
     },
 }
 
+# Scores are hits per 1,000 words. A short text uses this word count as its
+# base, so a few hits in a small page do not give a very large score.
+MIN_WORDS_FOR_RATE = 1000
+
 _PATTERN_CACHE: dict[str, re.Pattern] = {}
 
 
@@ -55,9 +59,14 @@ def _term_pattern(term: str) -> re.Pattern:
 
 
 def classify(text: str, categories: dict | None = None) -> tuple[list[str], dict, dict]:
-    """Return (categories sorted by score, hit counts per term, score per category)."""
+    """Return (categories sorted by score, hit counts per term, score per category).
+
+    The score is the weighted keyword hits per 1,000 words. A long report does
+    not rank high just because it is long.
+    """
     if not text:
         return [], {}, {}
+    basis = max(len(text.split()), MIN_WORDS_FOR_RATE)
     specs = categories or DEFAULT_KEYWORDS
     hits: dict[str, dict[str, int]] = {}
     scores: dict[str, float] = {}
@@ -75,6 +84,6 @@ def classify(text: str, categories: dict | None = None) -> tuple[list[str], dict
                 found[term] = count
         if found:
             hits[name] = found
-            scores[name] = round(weight * sum(found.values()), 2)
+            scores[name] = round(weight * 1000.0 * sum(found.values()) / basis, 2)
     ordered = sorted(scores, key=lambda c: (-scores[c], c))
     return ordered, hits, scores

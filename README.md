@@ -185,7 +185,15 @@ Without Tesseract, the `ocr` command prints what is missing and stops.
 
 `keywords.json` holds the categories, their terms and their weights. Edit it to change coding rules without touching code. Terms match whole words only, so `audit` does not match `audits` inside another word, and hyphen/space variants are counted together.
 
-The starter list has CERT-In advisories, Digital Sansad Lok Sabha questions, the Parliament Digital Library, and the Ministry of Defence annual reports for 2024-25 and 2023-24. It also holds listing pages for the Ministry of Home Affairs, the Indian Army, the Indian Air Force, the Border Security Force, the Central Reserve Police Force, DRDO, the Department of Defence Production, SRIJAN Defence and CAG. The allowlist currently covers 16 domains. PIB, DESW and MeitY are not on it, because their `robots.txt` returns 403 and the tool fails closed.
+The category score is the weighted keyword hits per 1,000 words. A long report does not rank high just because it is long. A text of fewer than 1,000 words uses 1,000 words as its base, so a few hits in a short page do not give a large score.
+
+The document type uses the same whole-word rule, so `act` does not match `impact assessment` and `bill` does not match `billion`.
+
+The starter list has CERT-In advisories, Digital Sansad Lok Sabha questions, the Parliament Digital Library, and the Ministry of Defence annual reports for 2024-25 and 2023-24. It also holds listing pages for the Ministry of Home Affairs, the Indian Army, the Indian Air Force, the Border Security Force, the Central Reserve Police Force, DRDO, the Department of Defence Production, SRIJAN Defence and CAG. The allowlist currently covers 19 domains, and it includes SEBI.
+
+MeitY is on the allowlist, but its source is off: `robots.txt` allows access, yet the site answers HTTP 403 to the miner's user agent.
+
+RBI and NCIIPC are not on the allowlist. RBI answers the `robots.txt` request with an access-denied page (HTTP 418), and the NCIIPC host does not answer. The tool cannot read their rules, so it fails closed. Collect those files by hand. PIB and DESW are also off, because their `robots.txt` returns 403.
 
 ## Outputs
 

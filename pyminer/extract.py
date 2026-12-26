@@ -17,7 +17,19 @@ ISSUERS = {
     "pib.gov.in": "Press Information Bureau",
     "drdo.gov.in": "DRDO",
     "cag.gov.in": "Comptroller and Auditor General",
+    "d1jmc0u14z2tmp.cloudfront.net": "Comptroller and Auditor General",
     "srijandefence.gov.in": "SRIJAN Defence",
+    # Force hosts sit under mha.gov.in, so they come first: the first match wins.
+    "bsf.gov.in": "Border Security Force",
+    "bsf.mha.gov.in": "Border Security Force",
+    "crpf.gov.in": "Central Reserve Police Force",
+    "crpf.mha.gov.in": "Central Reserve Police Force",
+    "mha.gov.in": "Ministry of Home Affairs",
+    "indianarmy.nic.in": "Indian Army",
+    "indianairforce.nic.in": "Indian Air Force",
+    "cybercrime.gov.in": "National Cyber Crime Reporting Portal",
+    "sebi.gov.in": "Securities and Exchange Board of India",
+    "meity.gov.in": "Ministry of Electronics and Information Technology",
 }
 
 DATE_META_KEYS = (
@@ -102,8 +114,21 @@ def issuer_for(host: str) -> str:
     return host
 
 
+_TYPE_PATTERNS: dict[str, re.Pattern] = {}
+
+
+def _type_pattern(needle: str) -> re.Pattern:
+    """Match a needle as a whole word, so 'act' does not match 'impact'."""
+    pattern = _TYPE_PATTERNS.get(needle)
+    if pattern is None:
+        escaped = re.escape(needle).replace(r"\ ", r"[\s\-]+")
+        pattern = re.compile(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", re.IGNORECASE)
+        _TYPE_PATTERNS[needle] = pattern
+    return pattern
+
+
 def guess_document_type(url: str, title: str, content_type: str) -> str:
-    haystack = f"{url} {title}".lower()
+    haystack = f"{url} {title}"
     rules = (
         ("annual_report", ("annual report", "annual-report")),
         ("advisory", ("advisory", "advisories", "vulnerability note")),
@@ -112,10 +137,10 @@ def guess_document_type(url: str, title: str, content_type: str) -> str:
         ("press_release", ("press release", "press-release", "pib")),
         ("procurement", ("procurement", "contract", "tender", "rfi", "rfp")),
         ("policy", ("policy", "guidelines", "framework", "strategy")),
-        ("bill_or_act", ("bill", "act ", "notification", "gazette")),
+        ("bill_or_act", ("bill", "act", "notification", "gazette")),
     )
     for name, needles in rules:
-        if any(n in haystack for n in needles):
+        if any(_type_pattern(n).search(haystack) for n in needles):
             return name
     if "pdf" in (content_type or "").lower():
         return "pdf_document"

@@ -33,7 +33,9 @@
     "indianairforce.nic.in",
     "bsf.gov.in",
     "crpf.gov.in",
-    "cybercrime.gov.in"
+    "cybercrime.gov.in",
+    "sebi.gov.in",
+    "meity.gov.in"
   ],
   "sources": [
     {
@@ -162,6 +164,25 @@
       "max_pages": 3,
       "tags": ["cybersecurity", "cybercrime"],
       "notes": "Public awareness and advisory pages only. The reporting forms need a login, so the tool does not touch them."
+    },
+    {
+      "source_name": "SEBI",
+      "source_type": "listing_page",
+      "url": "https://www.sebi.gov.in/",
+      "discover": "listing",
+      "max_pages": 10,
+      "tags": ["finance", "cybersecurity", "policy"],
+      "notes": "SEBI homepage and its documents. robots.txt allows access and only blocks /js and /css. Cyber resilience and market regulation papers sit here."
+    },
+    {
+      "source_name": "MeitY",
+      "source_type": "listing_page",
+      "url": "https://www.meity.gov.in/",
+      "discover": "listing",
+      "enabled": false,
+      "max_pages": 10,
+      "tags": ["it_policy", "cybersecurity"],
+      "notes": "Disabled: robots.txt allows access, but the site answers HTTP 403 to the miner's user agent. A browser user agent gets HTTP 200. Ask the site owner to allow the tool, or collect the files by hand."
     },
     {
       "source_name": "PIB press releases",

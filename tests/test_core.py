@@ -50,6 +50,13 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(hits["cybersecurity"]["cyber attack"], 2)
         self.assertEqual(scores["cybersecurity"], 3.0)
 
+    def test_score_does_not_grow_with_length(self):
+        short = "cyber attack cyber attack"
+        long = ("cyber attack " * 2) + ("filler word " * 2000)
+        _, _, short_scores = classify(short)
+        _, _, long_scores = classify(long)
+        self.assertGreater(short_scores["cybersecurity"], long_scores["cybersecurity"])
+
     def test_word_boundary(self):
         _, hits, _ = classify("the agency discussed audits")
         self.assertNotIn("policy_governance", hits)
@@ -86,8 +93,28 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(guess_document_type("https://mod.gov.in/x.pdf", "Annual Report 2023", "application/pdf"), "annual_report")
         self.assertEqual(guess_document_type("https://cert-in.org.in/adv", "Advisory", "text/html"), "advisory")
 
+    def test_document_type_matches_whole_words(self):
+        # "act" sits inside "impact", and "bill" inside "billion".
+        self.assertEqual(
+            guess_document_type("https://mod.gov.in/x.pdf", "Impact assessment plan", "application/pdf"),
+            "pdf_document",
+        )
+        self.assertEqual(
+            guess_document_type("https://mod.gov.in/y.pdf", "Billion rupee fund", "application/pdf"),
+            "pdf_document",
+        )
+        self.assertEqual(
+            guess_document_type("https://mod.gov.in/z.pdf", "The Act", "application/pdf"),
+            "bill_or_act",
+        )
+
     def test_issuer_and_language(self):
         self.assertEqual(issuer_for("www.cert-in.org.in"), "CERT-In")
+        self.assertEqual(issuer_for("mha.gov.in"), "Ministry of Home Affairs")
+        self.assertEqual(issuer_for("www.indianarmy.nic.in"), "Indian Army")
+        self.assertEqual(issuer_for("indianairforce.nic.in"), "Indian Air Force")
+        self.assertEqual(issuer_for("bsf.gov.in"), "Border Security Force")
+        self.assertEqual(issuer_for("crpf.gov.in"), "Central Reserve Police Force")
         self.assertEqual(detect_language("This is English text."), "en")
         self.assertEqual(detect_language("यह हिंदी पाठ है और यह लंबा है।"), "hi")
 
