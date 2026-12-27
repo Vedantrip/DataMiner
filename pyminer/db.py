@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+VERIFICATION_STATUSES = ("unreviewed", "verified", "rejected")
+
 EVIDENCE_TYPES = (
     "reported_incident",
     "controlled_demonstration",
@@ -68,6 +70,16 @@ CREATE TABLE IF NOT EXISTS evidence (
     updated_at TEXT,
     FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS source_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    collector TEXT NOT NULL,
+    record_key TEXT NOT NULL,
+    document_id INTEGER,
+    url TEXT,
+    fields TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT,
+    UNIQUE (collector, record_key)
+);
 CREATE TABLE IF NOT EXISTS collection_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at TEXT,
@@ -91,6 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_discovered_status ON discovered_urls(status);
 CREATE INDEX IF NOT EXISTS idx_discovered_host ON discovered_urls(host);
 CREATE INDEX IF NOT EXISTS idx_evidence_document ON evidence(document_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_type ON evidence(evidence_type);
+CREATE INDEX IF NOT EXISTS idx_evidence_verification ON evidence(verification_status);
+CREATE INDEX IF NOT EXISTS idx_source_records_collector ON source_records(collector);
 """
 
 # Columns added after earlier versions. Existing databases get them on open.
@@ -103,6 +117,14 @@ COLUMNS = {
     "duplicate_of": ("documents", "INTEGER"),
     "text_quality": ("documents", "REAL"),
     "approved": ("discovered_urls", "INTEGER"),
+    "publication_date": ("evidence", "TEXT"),
+    "organisation": ("evidence", "TEXT"),
+    "verification_status": ("evidence", "TEXT DEFAULT 'unreviewed'"),
+    "research_relevance": ("evidence", "TEXT"),
+    "verified_at": ("evidence", "TEXT"),
+    "verified_by": ("evidence", "TEXT"),
+    "collector": ("documents", "TEXT"),
+    "software_version": ("collection_runs", "TEXT"),
 }
 
 RECORD_FIELDS = (
@@ -391,7 +413,9 @@ def add_evidence(conn: sqlite3.Connection, fields: dict, now: str) -> int:
         document_id = int(fields.get("document_id"))
     except (TypeError, ValueError):
         raise ValueError("A document is required.")
-    row = conn.execute("SELECT id FROM documents WHERE id = ?", (document_id,)).fetchone()
+    row = conn.execute(
+        "SELECT id, issuer, published_date FROM documents WHERE id = ?", (document_id,)
+    ).fetchone()
     if row is None:
         raise ValueError(f"Document {document_id} does not exist.")
     page = fields.get("page_number")
@@ -399,10 +423,14 @@ def add_evidence(conn: sqlite3.Connection, fields: dict, now: str) -> int:
         page_number = int(page) if page not in (None, "", 0) else None
     except (TypeError, ValueError):
         page_number = None
+    status = (fields.get("verification_status") or "unreviewed").strip().lower()
+    if status not in VERIFICATION_STATUSES:
+        raise ValueError(f"verification_status must be one of {VERIFICATION_STATUSES}.")
     cursor = conn.execute(
         "INSERT INTO evidence (document_id, page_number, quote, evidence_type, ministry, "
-        "project, theme, coder, notes, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "project, theme, coder, notes, publication_date, organisation, "
+        "verification_status, research_relevance, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             document_id, page_number, quote,
             (fields.get("evidence_type") or "").strip(),
@@ -411,6 +439,12 @@ def add_evidence(conn: sqlite3.Connection, fields: dict, now: str) -> int:
             (fields.get("theme") or "").strip(),
             (fields.get("coder") or "").strip(),
             (fields.get("notes") or "").strip(),
+            # The citation details default to the source document. A human can
+            # override them when the document holds a second, dated item.
+            (fields.get("publication_date") or row["published_date"] or "").strip(),
+            (fields.get("organisation") or row["issuer"] or "").strip(),
+            status,
+            (fields.get("research_relevance") or "").strip(),
             now, now,
         ),
     )
@@ -423,7 +457,8 @@ def list_evidence(conn: sqlite3.Connection, document_id: int) -> list[dict]:
         dict(row)
         for row in conn.execute(
             "SELECT id, document_id, page_number, quote, evidence_type, ministry, project, "
-            "theme, coder, notes, created_at FROM evidence WHERE document_id = ? ORDER BY id",
+            "theme, coder, notes, publication_date, organisation, verification_status, "
+            "research_relevance, created_at FROM evidence WHERE document_id = ? ORDER BY id",
             (document_id,),
         )
     ]
@@ -448,9 +483,12 @@ def coding_sheet(conn: sqlite3.Connection) -> list[dict]:
     return [
         dict(row)
         for row in conn.execute(
-            "SELECT e.id, e.document_id, d.title, d.issuer, d.published_date, d.document_type, "
-            "d.url, e.page_number, e.evidence_type, e.ministry, e.project, e.theme, "
-            "e.quote, e.coder, e.notes, e.created_at "
+            "SELECT e.id, e.document_id, d.title, d.issuer, "
+            "COALESCE(NULLIF(e.organisation, ''), d.issuer) AS organisation, "
+            "COALESCE(NULLIF(e.publication_date, ''), d.published_date) AS published_date, "
+            "d.document_type, d.url, e.page_number, e.evidence_type, e.ministry, "
+            "e.project, e.theme, e.quote, e.coder, e.notes, e.research_relevance, "
+            "e.verification_status, e.verified_by, e.verified_at, e.created_at "
             "FROM evidence e JOIN documents d ON d.id = e.document_id ORDER BY e.id"
         )
     ]
@@ -505,5 +543,103 @@ def update_document_text(
         "UPDATE documents SET extracted_text = ?, extracted_chars = ?, text_quality = ?, "
         "status = ? WHERE id = ?",
         (text, len(text), quality, status, int(document_id)),
+    )
+    conn.commit()
+
+
+# Verification ----------------------------------------------------------
+
+
+def set_evidence_verification(
+    conn: sqlite3.Connection, evidence_id: int, status: str,
+    reviewed_by: str = "", now: str = "", relevance: str | None = None,
+) -> bool:
+    """Mark one code as unreviewed, verified or rejected. A human does this."""
+    status = (status or "").strip().lower()
+    if status not in VERIFICATION_STATUSES:
+        raise ValueError(f"verification_status must be one of {VERIFICATION_STATUSES}.")
+    fields = ["verification_status = ?", "verified_by = ?", "verified_at = ?"]
+    params: list = [status, reviewed_by.strip(), now if status != "unreviewed" else ""]
+    if relevance is not None:
+        fields.append("research_relevance = ?")
+        params.append(relevance.strip())
+    params.extend([now, int(evidence_id)])
+    cursor = conn.execute(
+        f"UPDATE evidence SET {', '.join(fields)}, updated_at = ? WHERE id = ?", params
+    )
+    conn.commit()
+    return bool(cursor.rowcount)
+
+
+def evidence_status_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    counts = {name: 0 for name in VERIFICATION_STATUSES}
+    for row in conn.execute(
+        "SELECT COALESCE(NULLIF(verification_status, ''), 'unreviewed') AS status, "
+        "COUNT(*) AS count FROM evidence GROUP BY 1"
+    ):
+        counts[row["status"]] = int(row["count"])
+    return counts
+
+
+def final_evidence(conn: sqlite3.Connection) -> list[dict]:
+    """Human-verified codes only. The final dataset is built from this list."""
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT e.id, e.document_id, d.title, "
+            "COALESCE(NULLIF(e.organisation, ''), d.issuer) AS organisation, "
+            "COALESCE(NULLIF(e.publication_date, ''), d.published_date) AS published_date, "
+            "d.document_type, d.url, e.page_number, e.evidence_type, e.theme, "
+            "e.quote, e.research_relevance, e.verified_by, e.verified_at "
+            "FROM evidence e JOIN documents d ON d.id = e.document_id "
+            "WHERE e.verification_status = 'verified' ORDER BY e.id"
+        )
+    ]
+
+
+# Structured source records ---------------------------------------------
+
+
+def upsert_source_record(conn: sqlite3.Connection, collector: str, record_key: str,
+                         document_id: int | None, url: str, fields_json: str,
+                         now: str) -> None:
+    conn.execute(
+        "INSERT INTO source_records (collector, record_key, document_id, url, fields, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(collector, record_key) DO UPDATE SET document_id = excluded.document_id, "
+        "url = excluded.url, fields = excluded.fields",
+        (collector, record_key, document_id, url, fields_json, now),
+    )
+
+
+def source_records(conn: sqlite3.Connection, collector: str | None = None) -> list[dict]:
+    sql = (
+        "SELECT r.id, r.collector, r.record_key, r.document_id, r.url, r.fields, "
+        "d.title AS document_title, d.published_date, d.issuer "
+        "FROM source_records r LEFT JOIN documents d ON d.id = r.document_id"
+    )
+    params: tuple = ()
+    if collector:
+        sql += " WHERE r.collector = ?"
+        params = (collector,)
+    sql += " ORDER BY r.id"
+    return [dict(row) for row in conn.execute(sql, params)]
+
+
+def record_run(
+    conn: sqlite3.Connection, started_at: str, finished_at: str, summary: dict
+) -> None:
+    """Store one collection run. Software version makes the run reproducible."""
+    from . import __version__
+
+    conn.execute(
+        "INSERT INTO collection_runs (started_at, finished_at, sources_selected, collected, "
+        "duplicates, skipped, failed, workers, notes, software_version) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            started_at, finished_at, summary.get("selected", 0), summary.get("collected", 0),
+            summary.get("duplicates", 0), summary.get("skipped", 0), summary.get("failed", 0),
+            summary.get("workers", 1), summary.get("notes", ""), __version__,
+        ),
     )
     conn.commit()

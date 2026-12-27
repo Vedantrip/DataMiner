@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import db
+from . import db, suggest, verify
+from .classify import DEFAULT_KEYWORDS
 from .search import build_index
 
 
@@ -57,6 +58,11 @@ PAGE = """<!doctype html>
   #docmeta { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
   #text { white-space: pre-wrap; font: 14px/1.55 ui-monospace, Consolas, monospace; background: #fcfcfc; border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 14px 0; }
   .code { border: 1px solid var(--line); border-left: 4px solid #1a5fb4; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+  #suggestions { margin: 10px 0; }
+  .sug { border: 1px dashed #b7c9e7; border-radius: 6px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer; background: #f6f9fd; }
+  .sug:hover { background: #eaf1fb; }
+  .sug .score { color: #1a5fb4; font-size: 12px; }
+  .sug .terms { color: var(--muted); font-size: 12px; }
   .code .quote { font-style: italic; margin: 4px 0; }
   .code .meta { color: var(--muted); font-size: 12px; }
   form { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: #fafafa; }
@@ -83,6 +89,7 @@ PAGE = """<!doctype html>
     <h2 id="title">Pick a document</h2>
     <div id="docmeta"></div>
     <div id="codes"></div>
+    <div id="suggestions"></div>
     <form id="form">
       <label>Page <input id="page" type="number" min="1"></label>
       <label>Evidence type <select id="etype"></select></label>
@@ -157,6 +164,7 @@ async function openDoc(id) {
   $("docmeta").textContent = meta(current) + " · " + current.url;
   $("text").textContent = current.extracted_text || "(no text stored)";
   renderCodes(data.evidence);
+  renderSuggestions(data.suggestions || []);
   loadDocs();
 }
 
@@ -180,6 +188,34 @@ function renderCodes(codes) {
       openDoc(current.id);
     };
     div.append(quote, m, del);
+    box.appendChild(div);
+  });
+}
+
+function renderSuggestions(items) {
+  const box = $("suggestions");
+  box.innerHTML = "";
+  if (!items || !items.length) return;
+  const title = document.createElement("div");
+  title.className = "hint";
+  title.textContent = "Suggested quotes (click to use):";
+  box.appendChild(title);
+  items.forEach((item) => {
+    const div = document.createElement("div");
+    div.className = "sug";
+    const quote = document.createElement("div");
+    quote.textContent = item.quote;
+    const meta = document.createElement("div");
+    meta.className = "score";
+    meta.textContent = "score " + item.score + (item.page_number ? " · page " + item.page_number : "");
+    const terms = document.createElement("div");
+    terms.className = "terms";
+    terms.textContent = (item.terms || []).join(", ");
+    div.append(quote, meta, terms);
+    div.onclick = () => {
+      $("quote").value = item.quote;
+      if (item.page_number) $("page").value = item.page_number;
+    };
     box.appendChild(div);
   });
 }
@@ -236,7 +272,9 @@ loadDocs();
 """
 
 
-def make_handler(db_path: Path):
+def make_handler(db_path: Path, keywords=None):
+    keywords = keywords or DEFAULT_KEYWORDS
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "MinerReview/0.1"
 
@@ -297,7 +335,16 @@ def make_handler(db_path: Path):
                     if document is None:
                         self._json({"error": "not found"}, 404)
                         return
-                    self._json({"document": document, "evidence": db.list_evidence(conn, document_id)})
+                    evidence = db.list_evidence(conn, document_id)
+                    coded = {verify.normalise(e["quote"]) for e in evidence if e.get("quote")}
+                    suggestions = suggest.candidate_quotes(
+                        document.get("extracted_text") or "", keywords, limit=8,
+                        already_coded=coded,
+                    )
+                    self._json({
+                        "document": document, "evidence": evidence,
+                        "suggestions": suggestions,
+                    })
                 finally:
                     conn.close()
                 return
@@ -367,17 +414,17 @@ def make_handler(db_path: Path):
     return Handler
 
 
-def make_server(db_path: Path, port: int = 8765) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer(("127.0.0.1", int(port)), make_handler(Path(db_path)))
+def make_server(db_path: Path, port: int = 8765, keywords=None) -> ThreadingHTTPServer:
+    return ThreadingHTTPServer(("127.0.0.1", int(port)), make_handler(Path(db_path), keywords))
 
 
-def serve(db_path: Path, port: int = 8765, open_browser: bool = False) -> None:
+def serve(db_path: Path, port: int = 8765, open_browser: bool = False, keywords=None) -> None:
     conn = db.connect(Path(db_path))
     try:
         indexed = build_index(conn)
     finally:
         conn.close()
-    server = make_server(db_path, port)
+    server = make_server(db_path, port, keywords)
     host, real_port = server.server_address[:2]
     url = f"http://{host}:{real_port}/"
     print(f"Search index ready: {indexed} document(s).")

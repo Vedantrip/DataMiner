@@ -12,7 +12,7 @@
       "max_pages": 20,
       "max_urls": 300,
       "max_sitemaps": 25,
-      "require_approval": false,
+      "require_approval": true,
       "scan_all_domains": false
     }
   },
@@ -44,24 +44,33 @@
       "url": "https://www.cert-in.org.in/s2cMainServlet?pageid=PUBADVLIST",
       "discover": "listing",
       "max_pages": 10,
-      "tags": ["cybersecurity"],
-      "notes": "Official CERT-In public advisory listing. Review site policies before scaling collection."
+      "tags": [
+        "cybersecurity"
+      ],
+      "notes": "Official CERT-In public advisory listing. Review site policies before scaling collection.",
+      "priority": 1
     },
     {
       "source_name": "Digital Sansad Lok Sabha questions and answers",
       "source_type": "discovery_page",
       "url": "https://sansad.in/ls/questions/questions-and-answers",
       "discover": "none",
-      "tags": ["parliament"],
-      "notes": "Search portal renders results with JavaScript. Discovery finds menu links only, so add direct document URLs instead."
+      "tags": [
+        "parliament"
+      ],
+      "notes": "Search portal renders results with JavaScript. Discovery finds menu links only, so add direct document URLs instead.",
+      "priority": 1
     },
     {
       "source_name": "Parliament Digital Library",
       "source_type": "discovery_page",
       "url": "https://elibrary.sansad.in/",
       "discover": "none",
-      "tags": ["parliament"],
-      "notes": "Search results are built by JavaScript; discovery finds no document links from the shell page."
+      "tags": [
+        "parliament"
+      ],
+      "notes": "Search results are built by JavaScript; discovery finds no document links from the shell page.",
+      "priority": 1
     },
     {
       "source_name": "DRDO documents",
@@ -69,8 +78,12 @@
       "url": "https://drdo.gov.in/drdo/documents",
       "discover": "auto",
       "max_pages": 5,
-      "tags": ["defence", "drdo"],
-      "notes": "DRDO documents and downloads page. Has no sitemap, so discovery reads the page links."
+      "tags": [
+        "defence",
+        "drdo"
+      ],
+      "notes": "DRDO documents and downloads page. Has no sitemap, so discovery reads the page links.",
+      "priority": 2
     },
     {
       "source_name": "Department of Defence Production",
@@ -78,8 +91,12 @@
       "url": "https://ddpmod.gov.in/",
       "discover": "listing",
       "max_pages": 10,
-      "tags": ["defence", "procurement"],
-      "notes": "Homepage of DDP. Redirects to www.ddpmod.gov.in/hi. No public sitemap."
+      "tags": [
+        "defence",
+        "procurement"
+      ],
+      "notes": "Homepage of DDP. Redirects to www.ddpmod.gov.in/hi. No public sitemap.",
+      "priority": 2
     },
     {
       "source_name": "CAG audit reports",
@@ -91,8 +108,12 @@
       "follow_pattern": "/audit-report/details/",
       "follow_limit": 20,
       "url_pattern": "download_audit_report",
-      "tags": ["audit", "defence"],
-      "notes": "CAG audit report listing. robots.txt allows access. Each detail page holds the report file, so the miner opens the page once and keeps its report link. The report files sit on d1jmc0u14z2tmp.cloudfront.net, which is CAG's own file host."
+      "tags": [
+        "audit",
+        "defence"
+      ],
+      "notes": "CAG audit report listing. robots.txt allows access. Each detail page holds the report file, so the miner opens the page once and keeps its report link. The report files sit on d1jmc0u14z2tmp.cloudfront.net, which is CAG's own file host.",
+      "priority": 1
     },
     {
       "source_name": "SRIJAN Defence",
@@ -100,8 +121,12 @@
       "url": "https://srijandefence.gov.in/",
       "discover": "listing",
       "max_pages": 5,
-      "tags": ["defence", "supply_chain"],
-      "notes": "SRIJAN indigenisation portal homepage."
+      "tags": [
+        "defence",
+        "supply_chain"
+      ],
+      "notes": "SRIJAN indigenisation portal homepage.",
+      "priority": 2
     },
     {
       "source_name": "Ministry of Home Affairs",
@@ -109,8 +134,13 @@
       "url": "https://mha.gov.in/",
       "discover": "listing",
       "max_pages": 10,
-      "tags": ["home_affairs", "cybersecurity", "policy"],
-      "notes": "MHA homepage and documents. robots.txt allows access. Cyber and internal security policy sits here."
+      "tags": [
+        "home_affairs",
+        "cybersecurity",
+        "policy"
+      ],
+      "notes": "MHA homepage and documents. robots.txt allows access. Cyber and internal security policy sits here.",
+      "priority": 1
     },
     {
       "source_name": "Indian Army documents",
@@ -118,8 +148,12 @@
       "url": "https://indianarmy.nic.in/",
       "discover": "listing",
       "max_pages": 5,
-      "tags": ["defence", "army"],
-      "notes": "Indian Army homepage and document links. robots.txt returns 404, so access is open."
+      "tags": [
+        "defence",
+        "army"
+      ],
+      "notes": "Indian Army homepage and document links. robots.txt returns 404, so access is open.",
+      "priority": 2
     },
     {
       "source_name": "Indian Air Force publications",
@@ -127,16 +161,25 @@
       "url": "https://indianairforce.nic.in/",
       "discover": "listing",
       "max_pages": 2,
-      "tags": ["defence", "air_force"],
-      "notes": "IAF homepage. It is large, so keep max_pages low. Doctrine and appendix PDFs link from here."
+      "tags": [
+        "defence",
+        "air_force"
+      ],
+      "notes": "IAF homepage. It is large, so keep max_pages low. Doctrine and appendix PDFs link from here.",
+      "priority": 2
     },
     {
       "source_name": "Indian Air Force doctrine PDF",
       "source_type": "document",
       "url": "https://indianairforce.nic.in/Resources/pdf/header/latest-Doctrine-22-Feb.pdf",
       "discover": "none",
-      "tags": ["defence", "air_force", "doctrine"],
-      "notes": "IAF doctrine PDF, linked from the IAF homepage. Verify the URL before use."
+      "tags": [
+        "defence",
+        "air_force",
+        "doctrine"
+      ],
+      "notes": "IAF doctrine PDF, linked from the IAF homepage. Verify the URL before use.",
+      "priority": 2
     },
     {
       "source_name": "Border Security Force",
@@ -144,8 +187,12 @@
       "url": "https://bsf.gov.in/",
       "discover": "listing",
       "max_pages": 5,
-      "tags": ["defence", "border"],
-      "notes": "BSF homepage. robots.txt returns 404, so access is open."
+      "tags": [
+        "defence",
+        "border"
+      ],
+      "notes": "BSF homepage. robots.txt returns 404, so access is open.",
+      "priority": 3
     },
     {
       "source_name": "Central Reserve Police Force",
@@ -153,8 +200,12 @@
       "url": "https://crpf.gov.in/",
       "discover": "listing",
       "max_pages": 5,
-      "tags": ["defence", "internal_security"],
-      "notes": "CRPF homepage. robots.txt allows access."
+      "tags": [
+        "defence",
+        "internal_security"
+      ],
+      "notes": "CRPF homepage. robots.txt allows access.",
+      "priority": 3
     },
     {
       "source_name": "National Cyber Crime Reporting Portal",
@@ -162,8 +213,12 @@
       "url": "https://cybercrime.gov.in/",
       "discover": "listing",
       "max_pages": 3,
-      "tags": ["cybersecurity", "cybercrime"],
-      "notes": "Public awareness and advisory pages only. The reporting forms need a login, so the tool does not touch them."
+      "tags": [
+        "cybersecurity",
+        "cybercrime"
+      ],
+      "notes": "Public awareness and advisory pages only. The reporting forms need a login, so the tool does not touch them.",
+      "priority": 2
     },
     {
       "source_name": "SEBI",
@@ -171,8 +226,13 @@
       "url": "https://www.sebi.gov.in/",
       "discover": "listing",
       "max_pages": 10,
-      "tags": ["finance", "cybersecurity", "policy"],
-      "notes": "SEBI homepage and its documents. robots.txt allows access and only blocks /js and /css. Cyber resilience and market regulation papers sit here."
+      "tags": [
+        "finance",
+        "cybersecurity",
+        "policy"
+      ],
+      "notes": "SEBI homepage and its documents. robots.txt allows access and only blocks /js and /css. Cyber resilience and market regulation papers sit here.",
+      "priority": 2
     },
     {
       "source_name": "MeitY",
@@ -181,8 +241,12 @@
       "discover": "listing",
       "enabled": false,
       "max_pages": 10,
-      "tags": ["it_policy", "cybersecurity"],
-      "notes": "Disabled: robots.txt allows access, but the site answers HTTP 403 to the miner's user agent. A browser user agent gets HTTP 200. Ask the site owner to allow the tool, or collect the files by hand."
+      "tags": [
+        "it_policy",
+        "cybersecurity"
+      ],
+      "notes": "Disabled: robots.txt allows access, but the site answers HTTP 403 to the miner's user agent. A browser user agent gets HTTP 200. Ask the site owner to allow the tool, or collect the files by hand.",
+      "priority": 3
     },
     {
       "source_name": "PIB press releases",
@@ -190,8 +254,11 @@
       "url": "https://pib.gov.in/allRel.aspx",
       "discover": "listing",
       "enabled": false,
-      "tags": ["press_release"],
-      "notes": "Disabled: pib.gov.in returns HTTP 403 for robots.txt and for pages, so the tool cannot verify access. Get written permission or use a published data feed."
+      "tags": [
+        "press_release"
+      ],
+      "notes": "Disabled: pib.gov.in returns HTTP 403 for robots.txt and for pages, so the tool cannot verify access. Get written permission or use a published data feed.",
+      "priority": 3
     },
     {
       "source_name": "Department of Ex-Servicemen Welfare",
@@ -199,24 +266,36 @@
       "url": "https://desw.gov.in/",
       "discover": "listing",
       "enabled": false,
-      "tags": ["defence", "welfare"],
-      "notes": "Disabled: desw.gov.in returns HTTP 403 for robots.txt, so the tool fails closed. The homepage does answer direct requests; ask the site owner before collecting."
+      "tags": [
+        "defence",
+        "welfare"
+      ],
+      "notes": "Disabled: desw.gov.in returns HTTP 403 for robots.txt, so the tool fails closed. The homepage does answer direct requests; ask the site owner before collecting.",
+      "priority": 3
     },
     {
       "source_name": "Ministry of Defence Annual Report 2024-25",
       "source_type": "document",
       "url": "https://mod.gov.in/sites/default/files/Annual-Report-of-MoD-2024-25.pdf",
       "discover": "none",
-      "tags": ["annual_report", "defence"],
-      "notes": "Official annual report PDF. Verify availability and current URL before use."
+      "tags": [
+        "annual_report",
+        "defence"
+      ],
+      "notes": "Official annual report PDF. Verify availability and current URL before use.",
+      "priority": 1
     },
     {
       "source_name": "Ministry of Defence Annual Report 2023-24",
       "source_type": "document",
       "url": "https://mod.gov.in/sites/default/files/AR_2023-24-new-23-9-2025.pdf",
       "discover": "none",
-      "tags": ["annual_report", "defence"],
-      "notes": "Official annual report PDF. Verify availability and current URL before use."
+      "tags": [
+        "annual_report",
+        "defence"
+      ],
+      "notes": "Official annual report PDF. Verify availability and current URL before use.",
+      "priority": 1
     }
   ]
 }

@@ -75,6 +75,12 @@ def normalise_date(value: str | None) -> str:
         month = _MONTHS.get(month_name[:3].lower())
         if month:
             return _safe_date(year, month, day)
+    match = re.search(r"\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})\b", text)
+    if match:
+        month_name, day, year = match.groups()
+        month = _MONTHS.get(month_name[:3].lower())
+        if month:
+            return _safe_date(year, month, day)
     match = re.search(r"\b(\d{4})[/-](\d{2})\b", text)
     if match:
         year, month = match.groups()

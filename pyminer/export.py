@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import cite, db, matrix
+from . import cite, collectors, db, manifest, matrix
 
 REGISTER_COLUMNS = (
     "id, source_name, source_type, url, final_url, title, issuer, document_type, "
@@ -69,9 +69,10 @@ def export_all(conn: sqlite3.Connection, export_dir: Path) -> dict[str, Path]:
     written["quality"] = quality_path
 
     sheet_columns = [
-        "id", "document_id", "title", "issuer", "published_date", "document_type",
-        "url", "page_number", "evidence_type", "ministry", "project", "theme",
-        "quote", "coder", "notes", "created_at",
+        "id", "document_id", "title", "organisation", "published_date",
+        "document_type", "url", "page_number", "evidence_type", "ministry",
+        "project", "theme", "quote", "research_relevance", "verification_status",
+        "coder", "verified_by", "verified_at", "notes", "created_at",
     ]
     sheet_path = export_dir / "coding_sheet.csv"
     pd.DataFrame(db.coding_sheet(conn), columns=sheet_columns).to_csv(
@@ -79,8 +80,35 @@ def export_all(conn: sqlite3.Connection, export_dir: Path) -> dict[str, Path]:
     )
     written["coding_sheet"] = sheet_path
 
+    # The final dataset holds human-verified codes only. Unreviewed and
+    # rejected codes stay in the coding sheet for audit.
+    final_path = export_dir / "final_evidence.csv"
+    final_columns = [
+        "id", "document_id", "title", "organisation", "published_date",
+        "document_type", "url", "page_number", "evidence_type", "theme",
+        "quote", "research_relevance", "verified_by", "verified_at",
+    ]
+    pd.DataFrame(db.final_evidence(conn), columns=final_columns).to_csv(
+        final_path, index=False, encoding="utf-8-sig"
+    )
+    written["final_evidence"] = final_path
+
+    for collector, name in (
+        (collectors.CERT_IN, "certin_advisories"),
+        (collectors.CAG, "cag_audit_findings"),
+        (collectors.MOD_DRDO, "mod_drdo_ai"),
+        (collectors.SANSAD, "sansad_qa"),
+    ):
+        rows = collectors.record_rows(conn, collector)
+        columns = ["record_id", "document_id"] + list(collectors.FIELDS_BY_COLLECTOR[collector])
+        columns.append("source_url")
+        path = export_dir / f"{name}.csv"
+        pd.DataFrame(rows, columns=columns).to_csv(path, index=False, encoding="utf-8-sig")
+        written[name] = path
+
     written.update(cite.write(conn, export_dir))
     written.update(matrix.write(conn, export_dir))
+    written.update(manifest.write(conn, export_dir))
 
     summary_path = export_dir / "summary.json"
     summary_path.write_text(

@@ -14,15 +14,17 @@ A conservative tool for collecting and organising public government documents fo
 - Extracts text from HTML and PDF documents, plus page count, title and publication date where available.
 - Detects duplicates by SHA-256 before saving: the hash is checked first, so a known file is not written to disk a second time and its text is not stored again.
 - Tags documents with transparent, weighted keyword rules from `keywords.json`.
-- Stores metadata and extracted text in SQLite, and logs every run.
-- Exports a document register (CSV), extracted text (JSONL), a category table, a quality report and a summary.
+- Stores metadata and extracted text in SQLite, and logs every run with the software version.
+- Builds source-specific records for CERT-In advisories, CAG audit recommendations and MoD/DRDO AI paragraphs, and imports parliamentary Q&A sheets from CSV.
+- Refuses private and local network addresses, checks every redirect and every sitemap against the allowlist, and fails closed.
+- Exports a document register, extracted text, coding sheet, verified final dataset, structured record files and a reproducibility manifest.
 
 ## What it does not do
 
 - It does not bypass login pages, CAPTCHAs, paywalls, rate limits or access controls.
 - It does not crawl an entire website or enumerate hidden endpoints.
-- It does not automatically retrieve dynamic Sansad search results. Use the official portal to discover records, then add direct public document URLs to `sources.json`.
-- It does not make research conclusions automatically. Human verification is required.
+- It does not scrape the dynamic Sansad search portal. Use the official portal to find questions, then import them from a CSV sheet.
+- It does not make research conclusions automatically. Keyword tags are a discovery filter only. A human must verify every code before it enters the final dataset.
 
 ## Setup
 
@@ -72,12 +74,21 @@ python miner.py mine
 | `python miner.py queue --show approved` | List approved URLs (also `pending`, `rejected`). |
 | `python miner.py review` | Open the local evidence coding screen. |
 | `python miner.py review --open` | Same, and open the browser. |
+| `python miner.py dashboard` | Open the local control dashboard: run commands, view status and manage the queue. |
+| `python miner.py dashboard --open` | Same, and open the browser. |
 | `python miner.py search "agentic ai"` | Search stored text and show the page number. |
 | `python miner.py search-index` | Rebuild the full-text search index. |
 | `python miner.py ocr --limit 5` | Read scanned PDFs again with OCR. Needs the Tesseract program. |
 | `python miner.py discover --domains` | Also seed discovery from the root page of every allowlisted domain. |
-| `python miner.py export` | Rebuild all export files, including citations and the evidence matrix. |
+| `python miner.py export` | Rebuild all export files, including citations, the evidence matrix and the manifest. |
 | `python miner.py stats` | Counts by status, source, type, category and evidence code. |
+| `python miner.py records` | Build CERT-In, CAG and MoD/DRDO records from stored documents. |
+| `python miner.py records --collector cag` | Rebuild one record set only. |
+| `python miner.py sansad-template` | Write an empty question/answer sheet. |
+| `python miner.py sansad-import --file sheet.csv` | Import official questions and answers from CSV. |
+| `python miner.py evidence-status --list` | Show codes and their verification status. |
+| `python miner.py evidence-status --id 12 --status verified --by vt` | Verify one code. A reviewer name is required. |
+| `python miner.py mine --priority 1` | Collect only core sources. |
 
 `python miner.py` with no arguments still collects and exports, as before.
 
@@ -124,18 +135,75 @@ Set `settings.discovery.require_approval` to `true` to collect only URLs that yo
 
 The gate is off by default, so an existing workflow does not change.
 
+## Source-specific collectors
+
+A generic crawler reads one kind of page well and another badly. These collectors read a known government page shape and return labelled fields, so the dataset is more than a pile of PDFs.
+
+1. Run `python miner.py records`. It reads the stored text and writes rows to the `source_records` table.
+2. The export writes one file per collector:
+
+| Collector | File | Fields |
+| --- | --- | --- |
+| CERT-In | `certin_advisories.csv` | advisory number, date, title, affected technology, category, recommended action |
+| CAG | `cag_audit_findings.csv` | report title, department, audit period, finding, recommendation, page |
+| MoD and DRDO | `mod_drdo_ai.csv` | report title, year, organisation, AI project, application area, page, quote |
+| Sansad | `sansad_qa.csv` | house, session, question number, date, ministry, member, subject, question, answer |
+
+A CERT-In listing page lists many advisories, so it gives one row per listed advisory. A detail page gives the full record. CERT-In guidelines are left to the evidence layer as policy documents.
+
+These rows are a starting point. They do not replace a human check of the quote and the page.
+
+### Parliamentary questions and answers
+
+The Sansad portal builds its search results in the browser. Do not point a sitemap crawler at it.
+
+1. Run `python miner.py sansad-template`. This writes `data/sansad_qa_template.csv`.
+2. Fill the sheet from the official portal. Keep one question per row. Do not retype an answer; copy the official text.
+3. Run `python miner.py sansad-import --file data/sansad_qa_template.csv`.
+
+Each row becomes a document with type `parliamentary_qa` and one structured record. A missing column stops the import and names the column.
+
 ## Evidence coding
 
 `python miner.py review` starts a local screen at `http://127.0.0.1:8765/`. Nothing leaves your computer.
 
 1. Pick a document on the left, or search its text.
 2. Select a passage in the stored text. The tool copies it to the quote box and fills the page number.
+3. Or click one of the **Suggested quotes** under the text. The tool fills the quote and page for you.
 3. Set the evidence type, ministry, project, theme and coder, then press **Save code**.
 4. Press **Download coding sheet** to get `coding_sheet.csv`.
 
 Evidence types: `reported_incident`, `controlled_demonstration`, `policy_statement`, `capability_announcement`, `procurement_record`, `audit_finding`, `budget_figure`, `other`.
 
-Each code keeps the quote, the page, the evidence type and the coder name in the `evidence` table. A document can hold many codes; a quote can only be counted once by a human reader.
+Each code keeps the quote, the page, the evidence type and the coder name in the `evidence` table. A document can hold many codes; a quote may only be counted once by a human reader.
+
+Each code also has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| Evidence ID | Unique record number. |
+| Document ID | Link to the stored source document. |
+| Evidence type | Incident, policy, audit finding, demonstration and so on. |
+| Quote | The exact passage, copied from the stored text. |
+| Page number | Page where the passage appears. |
+| Publication date | Taken from the document unless you override it. |
+| Organisation | Issuing ministry or institution. |
+| Theme | Research theme. |
+| Verification status | `unreviewed`, `verified` or `rejected`. |
+| Research relevance | Why the passage matters to the research question. |
+
+### Verification gate
+
+A new code starts as `unreviewed`. It enters the final dataset only after a named reviewer marks it `verified`.
+
+```bash
+python miner.py evidence-status --list
+python miner.py evidence-status --id 12 --status verified --by vt --relevance "Shows the incident reporting duty"
+```
+
+`final_evidence.csv` holds verified codes only. `coding_sheet.csv` keeps every code, with its status, so a reader can audit what was rejected and why.
+
+Keep the evidence types apart in every count. A reported incident is not a controlled demonstration, and a policy statement is not an incident. The matrix counts each type in its own column.
 
 ## Citations and evidence matrix
 
@@ -162,7 +230,8 @@ Run `python miner.py search-index` after a large import if the results look stal
 A PDF with almost no text per page, or with text that is mostly broken characters, is stored with status `needs_ocr`. The check counts letters, not digits, so a normal policy page with tables and dates is not treated as a scan.
 
 1. Install the Tesseract program: https://github.com/UB-Mannheim/tesseract/wiki
-2. Install the Python packages: `pip install -r requirements.txt`
+   On Windows you can also run `winget install UB-Mannheim.TesseractOCR`.
+2. Install the Python packages: `pip install -r requirements.txt` (this includes `pytesseract` and `Pillow`)
 3. Run `python miner.py ocr --limit 10`. Use `--lang hin` for Hindi pages.
 
 Without Tesseract, the `ocr` command prints what is missing and stops.
@@ -195,15 +264,36 @@ MeitY is on the allowlist, but its source is off: `robots.txt` allows access, ye
 
 RBI and NCIIPC are not on the allowlist. RBI answers the `robots.txt` request with an access-denied page (HTTP 418), and the NCIIPC host does not answer. The tool cannot read their rules, so it fails closed. Collect those files by hand. PIB and DESW are also off, because their `robots.txt` returns 403.
 
+## Safety checks
+
+- The allowlist is checked before a page, a sitemap, a linked detail page and every redirect hop is fetched. A redirect off the allowlist stops the download.
+- A host that resolves to a loopback, private, link-local, reserved or multicast address is refused. This blocks a public name that points back into a local network.
+- A failed DNS lookup fails closed.
+- The per-host delay, `robots.txt` check, file-size limit and domain restriction are unchanged. Do not raise the speed to collect more.
+
+## Reproducibility
+
+Each export writes `manifest.csv` and `run_manifest.json`.
+
+- `manifest.csv` has the software version, collection date, source URL, final URL, SHA-256 hash and extraction status for every document.
+- `run_manifest.json` has the software version, build time, counts, verification counts and the last collection runs.
+- Each collection run stores the software version in `collection_runs`.
+
+To rebuild a dataset, use the same code version and the same hashes. A changed hash means the source file changed after collection.
+
 ## Outputs
 
-- `data/research_miner.sqlite3` — research database (`documents`, `discovered_urls`, `collection_runs`)
+- `data/research_miner.sqlite3` — research database (`documents`, `discovered_urls`, `evidence`, `source_records`, `collection_runs`)
 - `data/raw/` — downloaded source files
 - `data/exports/document_register.csv` — metadata, one row per document
 - `data/exports/extracted_text.jsonl` — full text with source URL
 - `data/exports/documents_by_category.csv` — one row per document-category pair, with score
 - `data/exports/quality_report.csv` — documents that need a human look
-- `data/exports/coding_sheet.csv` — one row per evidence code: quote, page, type, coder
+- `data/exports/coding_sheet.csv` — one row per evidence code with all fields and its verification status
+- `data/exports/final_evidence.csv` — verified codes only; the final research dataset
+- `data/exports/certin_advisories.csv`, `cag_audit_findings.csv`, `mod_drdo_ai.csv`, `sansad_qa.csv` — structured source records
+- `data/exports/manifest.csv` — document URL, hash, collection date and extraction status
+- `data/exports/run_manifest.json` — software version, counts and verification totals
 - `data/exports/citations.md` — one reference per code, with the quote, the page and the access date
 - `data/exports/references.bib` — BibTeX entries for the documents that carry codes
 - `data/exports/evidence_matrix.csv` — counts per theme and evidence type
@@ -240,17 +330,32 @@ RBI and NCIIPC are not on the allowlist. RBI answers the `robots.txt` request wi
 5. Record unavailable information as `not publicly disclosed` rather than `non-existent`.
 6. Check the source website's terms, copyright and reuse policies before large-scale collection or redistribution.
 
-## Tests
+## Scope and source priority
+
+Not every page from the Army, the Air Force, the BSF or the CRPF answers the research questions. Each source has a `priority`:
+
+| Priority | Meaning |
+| --- | --- |
+| 1 | Core: CERT-In, CAG, MoD annual reports, Sansad, MHA. |
+| 2 | Supporting: DRDO, DDP, SRIJAN, service doctrine, SEBI. |
+| 3 | Incidental: BSF, CRPF, PIB, DESW, MeitY. |
+
+A narrow run uses `--priority 1` for both discovery and collection. A domain root found by `--domains` is always priority 3.
+
+## Tests and continuous integration
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
+`.github/workflows/tests.yml` runs the tests on Python 3.10, 3.11 and 3.12 for every push and pull request. It also runs `python miner.py validate`.
+
+Keyword tags are a discovery aid. They are not the final classifier, and no code enters the final dataset without a human `verified` mark.
+
 ## Next development milestones
 
-1. Add document-specific metadata extraction (ministry, report number, question number, table of contents).
-2. Extend the review screen with a second coder and a check for disputed codes.
-3. Add a controlled parliamentary question/answer import workflow.
-4. Add defence AI project and procurement category coding with a reviewed taxonomy.
-5. Add international country-policy comparison and a RIS citation export.
-6. Add near-duplicate detection and a change check for pages that are updated in place.
+1. Extend the review screen with a second coder, a verification button and a check for disputed codes.
+2. Add defence AI project and procurement category coding with a reviewed taxonomy.
+3. Add international country-policy comparison and a RIS citation export.
+4. Add near-duplicate detection and a change check for pages that are updated in place.
+5. Add a collector for Sansad API or bulk data, if an official feed is published.

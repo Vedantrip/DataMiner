@@ -50,6 +50,9 @@ class Source:
     notes: str = ""
     tags: tuple[str, ...] = ()
     enabled: bool = True
+    # 1 = core source for the research questions, 2 = supporting,
+    # 3 = incidental. Collection can be limited with --priority.
+    priority: int = 2
     discover: str = ""
     max_pages: int | None = None
     max_urls: int | None = None
@@ -119,6 +122,7 @@ def _parse_sources(raw_sources) -> list[Source]:
                 notes=str(item.get("notes") or ""),
                 tags=tuple(str(t) for t in tags),
                 enabled=bool(item.get("enabled", True)),
+                priority=int(item.get("priority", 2) or 2),
                 discover=str(item.get("discover", "") or ""),
                 max_pages=item.get("max_pages"),
                 max_urls=item.get("max_urls"),
@@ -179,6 +183,8 @@ def validate_config(cfg: Config) -> list[str]:
         if source.url in seen:
             problems.append(f"Duplicate source URL: {source.url}")
         seen[source.url] = True
+        if not 1 <= source.priority <= 3:
+            problems.append(f"{source.label}: priority must be 1, 2 or 3.")
     if int(cfg.settings.get("workers", 1)) < 1:
         problems.append("settings.workers must be 1 or more.")
     if float(cfg.settings.get("delay_seconds", 0)) < 0:

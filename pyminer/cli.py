@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import db, discover, export, ocr, search, verify
+from . import collectors, db, dashboard, discover, export, ocr, search, verify
 from .classify import DEFAULT_KEYWORDS, classify
 from .config import Config, Source, is_allowed_url, load_config, normalise_host, validate_config
 from .extract import (
@@ -129,6 +129,7 @@ def process_one(source: Source, ctx: Context) -> tuple[dict, list[str]]:
         timeout=float(cfg.settings["timeout"]),
         max_bytes=int(cfg.settings["max_bytes"]),
         max_retries=int(cfg.settings["max_retries"]),
+        guard=discover.allowlist_guard(cfg),
     )
     if not result.ok:
         record["status"] = "failed_download"
@@ -226,7 +227,10 @@ def process_one(source: Source, ctx: Context) -> tuple[dict, list[str]]:
 
 def select_sources(cfg: Config, args, conn=None) -> list[Source]:
     pending = []
+    max_priority = getattr(args, "priority", None)
     for source in cfg.enabled_sources():
+        if max_priority and source.priority > int(max_priority):
+            continue
         if args.source:
             needle = args.source.lower()
             if needle not in source.url.lower() and needle not in source.name.lower():
@@ -243,6 +247,8 @@ def select_sources(cfg: Config, args, conn=None) -> list[Source]:
                 if needle not in source.url.lower() and needle not in source.name.lower():
                     continue
             pending.append(source)
+    # Core sources first, so a limited run covers the research questions.
+    pending.sort(key=lambda source: (source.priority, source.name or source.url))
     return pending
 
 
@@ -368,7 +374,7 @@ def domain_sources(cfg: Config) -> list[Source]:
             continue
         sources.append(
             Source(url=f"https://{domain}/", name=f"{domain} (root)",
-                   type="domain_root", discover="auto", max_pages=3)
+                   type="domain_root", discover="auto", max_pages=3, priority=3)
         )
     return sources
 
@@ -390,7 +396,10 @@ def run_discovery(cfg: Config, conn, args) -> int:
     if getattr(args, "domains", False) or cfg.discovery.get("scan_all_domains"):
         sources = sources + domain_sources(cfg)
 
+    max_priority = getattr(args, "priority", None)
     for source in sources:
+        if max_priority and source.priority > int(max_priority):
+            continue
         if getattr(args, "source", None):
             needle = args.source.lower()
             if needle not in source.url.lower() and needle not in source.name.lower():
@@ -521,7 +530,15 @@ def cmd_review(args) -> int:
     from . import review
 
     cfg = load_config(args.config)
-    review.serve(cfg.db_path, port=args.port, open_browser=args.open)
+    review.serve(cfg.db_path, port=args.port, open_browser=args.open, keywords=cfg.keywords)
+    return 0
+
+
+def cmd_dashboard(args) -> int:
+    cfg = load_config(args.config)
+    dashboard.serve(
+        cfg.db_path, port=args.port, open_browser=args.open, config_path=cfg.path,
+    )
     return 0
 
 
@@ -574,6 +591,91 @@ def _print_exports(written: dict[str, Path]) -> None:
     print("\nExported:")
     for name, path in written.items():
         print(f"  {name:12} {path}")
+
+
+def cmd_records(args) -> int:
+    """Build the source-specific records from stored documents."""
+    cfg = load_config(args.config)
+    conn = db.connect(cfg.db_path)
+    counts = collectors.build_records(conn, now_iso(), collector=args.collector)
+    for name, count in counts.items():
+        print(f"  {name:10} {count}")
+    if args.no_export:
+        conn.close()
+        return 0
+    _print_exports(export.export_all(conn, cfg.export_dir))
+    conn.close()
+    return 0
+
+
+def cmd_sansad_import(args) -> int:
+    """Import an official question-and-answer sheet from CSV."""
+    cfg = load_config(args.config)
+    try:
+        rows = collectors.read_sansad_csv(args.file)
+    except (OSError, ValueError) as exc:
+        print(f"[ERROR] {exc}")
+        return 1
+    if not rows:
+        print("No rows with a question or an answer were found.")
+        return 1
+    conn = db.connect(cfg.db_path)
+    stored = collectors.import_sansad(conn, rows, now_iso())
+    print(f"Imported {stored} question(s) from {args.file}.")
+    if not args.no_export:
+        _print_exports(export.export_all(conn, cfg.export_dir))
+    conn.close()
+    return 0
+
+
+def cmd_sansad_template(args) -> int:
+    cfg = load_config(args.config)
+    path = Path(args.file) if args.file else cfg.data_dir / "sansad_qa_template.csv"
+    collectors.sansad_template(path)
+    print(f"Wrote an empty sheet: {path}")
+    print("Fill it with official questions and answers, then run:")
+    print(f"  python miner.py sansad-import --file \"{path}\"")
+    return 0
+
+
+def cmd_evidence_status(args) -> int:
+    """A human marks a code as verified or rejected."""
+    cfg = load_config(args.config)
+    conn = db.connect(cfg.db_path)
+    if args.list:
+        counts = db.evidence_status_counts(conn)
+        print("Evidence by verification status: " + ", ".join(
+            f"{name} {count}" for name, count in counts.items()))
+        for row in conn.execute(
+            "SELECT id, document_id, page_number, verification_status, theme, "
+            "SUBSTR(quote, 1, 90) AS quote FROM evidence ORDER BY id DESC LIMIT ?",
+            (int(args.limit or 20),),
+        ):
+            print(f"  {row['id']:4} doc {row['document_id']:<4} p{row['page_number'] or '-'} "
+                  f"{row['verification_status']:<10} {row['theme'] or '-'}")
+            print(f"       {row['quote']}")
+        conn.close()
+        return 0
+    if args.id is None or not args.status:
+        print("Give --id and --status (unreviewed, verified or rejected).")
+        conn.close()
+        return 1
+    if not args.by:
+        print("Give --by with the reviewer name. A code needs a named human reviewer.")
+        conn.close()
+        return 1
+    changed = db.set_evidence_verification(
+        conn, args.id, args.status, reviewed_by=args.by, now=now_iso(),
+        relevance=args.relevance,
+    )
+    print(f"Evidence {args.id}: {args.status}" if changed else f"Evidence {args.id} not found.")
+    if not changed:
+        conn.close()
+        return 1
+    if not args.no_export:
+        _print_exports(export.export_all(conn, cfg.export_dir))
+    conn.close()
+    return 0
 
 
 def cmd_export(args) -> int:
@@ -641,6 +743,8 @@ def build_parser() -> argparse.ArgumentParser:
     mine.add_argument("--no-export", action="store_true", help="Skip export after collection")
     mine.add_argument("--discover", action="store_true", help="Find new URLs before collecting")
     mine.add_argument("--no-discovered", action="store_true", help="Ignore URLs found by discovery")
+    mine.add_argument("--priority", type=int, choices=[1, 2, 3], default=None,
+                      help="Collect sources at this priority or better (1 is core)")
     mine.set_defaults(func=cmd_mine)
 
     disc = sub.add_parser("discover", help="Find document URLs from sitemaps and listing pages")
@@ -652,6 +756,8 @@ def build_parser() -> argparse.ArgumentParser:
     disc.add_argument("--delay", type=float, default=None, help="Seconds between requests to one host")
     disc.add_argument("--dry-run", action="store_true", help="Show results without saving them")
     disc.add_argument("--domains", action="store_true", help="Also use the root page of every allowlisted domain")
+    disc.add_argument("--priority", type=int, choices=[1, 2, 3], default=None,
+                      help="Use sources at this priority or better (1 is core)")
     disc.set_defaults(func=cmd_discover)
 
     queue = sub.add_parser("queue", help="Review the discovery queue before collection")
@@ -690,6 +796,40 @@ def build_parser() -> argparse.ArgumentParser:
     review_cmd.add_argument("--port", type=int, default=8765)
     review_cmd.add_argument("--open", action="store_true", help="Open the browser")
     review_cmd.set_defaults(func=cmd_review)
+
+    dash_cmd = sub.add_parser("dashboard", help="Open the local control dashboard")
+    dash_cmd.add_argument("--config", default=argparse.SUPPRESS)
+    dash_cmd.add_argument("--port", type=int, default=8766)
+    dash_cmd.add_argument("--open", action="store_true", help="Open the browser")
+    dash_cmd.set_defaults(func=cmd_dashboard)
+
+    rec = sub.add_parser("records", help="Build source-specific records (CERT-In, CAG, MoD/DRDO)")
+    rec.add_argument("--config", default=argparse.SUPPRESS)
+    rec.add_argument("--collector", choices=["cert_in", "cag", "mod_drdo"], default=None)
+    rec.add_argument("--no-export", action="store_true", help="Skip export after the build")
+    rec.set_defaults(func=cmd_records)
+
+    san = sub.add_parser("sansad-import", help="Import a parliamentary Q&A sheet from CSV")
+    san.add_argument("--config", default=argparse.SUPPRESS)
+    san.add_argument("--file", required=True, help="CSV file to import")
+    san.add_argument("--no-export", action="store_true")
+    san.set_defaults(func=cmd_sansad_import)
+
+    tpl = sub.add_parser("sansad-template", help="Write an empty parliamentary Q&A sheet")
+    tpl.add_argument("--config", default=argparse.SUPPRESS)
+    tpl.add_argument("--file", default=None, help="Where to write the sheet")
+    tpl.set_defaults(func=cmd_sansad_template)
+
+    stat_ev = sub.add_parser("evidence-status", help="Verify or reject an evidence code")
+    stat_ev.add_argument("--config", default=argparse.SUPPRESS)
+    stat_ev.add_argument("--id", type=int, default=None)
+    stat_ev.add_argument("--status", choices=list(db.VERIFICATION_STATUSES), default=None)
+    stat_ev.add_argument("--by", default="", help="Reviewer name")
+    stat_ev.add_argument("--relevance", default=None, help="Why the quote matters")
+    stat_ev.add_argument("--list", action="store_true", help="Show the current status")
+    stat_ev.add_argument("--limit", type=int, default=20)
+    stat_ev.add_argument("--no-export", action="store_true")
+    stat_ev.set_defaults(func=cmd_evidence_status)
 
     exp = sub.add_parser("export", help="Write CSV, JSONL and summary files")
     exp.add_argument("--config", default=argparse.SUPPRESS)
@@ -735,6 +875,11 @@ def main(argv=None) -> int:
         args.pattern = None
     if not hasattr(args, "min_score"):
         args.min_score = None
+    if not hasattr(args, "priority"):
+        args.priority = None
+    for value in ("collector", "file", "relevance", "by", "status", "id"):
+        if not hasattr(args, value):
+            setattr(args, value, None)
     if not hasattr(args, "list"):
         args.list = 30
     if not hasattr(args, "show"):

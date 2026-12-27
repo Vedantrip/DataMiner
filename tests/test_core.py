@@ -80,6 +80,7 @@ class ExtractTests(unittest.TestCase):
 
     def test_date_formats(self):
         self.assertEqual(normalise_date("15 March 2023"), "2023-03-15")
+        self.assertEqual(normalise_date("November  12, 2003"), "2003-11-12")
         self.assertEqual(normalise_date("03/15/2023"), "2023-03-15")
         self.assertEqual(normalise_date("15/03/2023"), "2023-03-15")
         self.assertEqual(normalise_date("2023-07"), "2023-07")

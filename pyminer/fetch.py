@@ -3,12 +3,15 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import requests
 
+from . import safety
+
 RETRY_STATUS = {429, 500, 502, 503, 504}
+REDIRECT_STATUS = {301, 302, 303, 307, 308}
 
 
 @dataclass
@@ -33,9 +36,12 @@ class FetchResult:
 class RobotsCache:
     """Fetch robots.txt once per host and reuse the answer for every URL."""
 
-    def __init__(self, user_agent: str, timeout: int = 10):
+    def __init__(self, user_agent: str, timeout: int = 10, check_addresses: bool = True):
         self.user_agent = user_agent
         self.timeout = timeout
+        # A robots.txt request is a request too. Do not send it to a local or
+        # private address, even when the name is on the allowlist.
+        self.check_addresses = check_addresses
         self._lock = threading.Lock()
         self._entries: dict[str, RobotsEntry] = {}
 
@@ -62,6 +68,10 @@ class RobotsCache:
 
     def _load(self, host_key: str) -> RobotsEntry:
         robots_url = f"{host_key}/robots.txt"
+        if self.check_addresses:
+            safe, reason = safety.check_public_url(robots_url)
+            if not safe:
+                return RobotsEntry(False, None, f"robots.txt host refused: {reason}", [])
         try:
             response = requests.get(
                 robots_url, headers={"User-Agent": self.user_agent}, timeout=self.timeout
@@ -122,6 +132,19 @@ def _retry_after_seconds(response: requests.Response, default: float) -> float:
         return default
 
 
+def _policy_check(url: str, guard, allow_private: bool) -> tuple[bool, str]:
+    """Apply the allowlist first, then the address rule.
+
+    The allowlist is a cheap local check. The address rule may need a DNS
+    lookup, so it runs only for a URL the allowlist already accepted.
+    """
+    if guard is not None:
+        ok, reason = guard(url)
+        if not ok:
+            return False, reason
+    return safety.check_public_url(url, allow_private=allow_private)
+
+
 def fetch(
     url: str,
     session: requests.Session,
@@ -130,20 +153,63 @@ def fetch(
     timeout: float = 25,
     max_bytes: int = 35 * 1024 * 1024,
     max_retries: int = 2,
+    guard=None,
+    allow_private: bool = False,
+    max_redirects: int = 5,
 ) -> FetchResult:
-    """Download one URL with retries and a size limit. Never raises."""
-    last_error = ""
-    for attempt in range(max_retries + 1):
-        throttle.wait(url)
-        try:
-            response = session.get(url, timeout=timeout, stream=True, allow_redirects=True)
-            if response.status_code in RETRY_STATUS and attempt < max_retries:
-                last_error = f"HTTP {response.status_code}"
-                response.close()
-                time.sleep(_retry_after_seconds(response, 2.0 * (attempt + 1)))
-                continue
-            response.raise_for_status()
+    """Download one URL with retries and a size limit. Never raises.
 
+    Redirects are followed by hand so that every hop is checked against the
+    allowlist and the private-address rule before it is fetched. A redirect
+    off the allowlist stops the download instead of being followed.
+    """
+    current = url
+    redirects = 0
+    attempt = 0
+    last_error = ""
+    while True:
+        ok, reason = _policy_check(current, guard, allow_private)
+        if not ok:
+            return FetchResult(ok=False, url=url, final_url=current, error=reason)
+        throttle.wait(current)
+        try:
+            response = session.get(current, timeout=timeout, stream=True, allow_redirects=False)
+        except requests.RequestException as exc:
+            last_error = str(exc)
+            if attempt < max_retries:
+                attempt += 1
+                time.sleep(2.0 * attempt)
+                continue
+            return FetchResult(ok=False, url=url, final_url=current, error=last_error)
+
+        if response.status_code in REDIRECT_STATUS:
+            location = response.headers.get("Location", "")
+            response.close()
+            if not location:
+                return FetchResult(
+                    ok=False, url=url, final_url=current,
+                    status_code=response.status_code,
+                    error="Redirect without a Location header.",
+                )
+            redirects += 1
+            if redirects > max_redirects:
+                return FetchResult(
+                    ok=False, url=url, final_url=current,
+                    error="Too many redirects.",
+                )
+            current = urljoin(current, location)
+            continue
+
+        if response.status_code in RETRY_STATUS and attempt < max_retries:
+            last_error = f"HTTP {response.status_code}"
+            pause = _retry_after_seconds(response, 2.0 * (attempt + 1))
+            response.close()
+            attempt += 1
+            time.sleep(pause)
+            continue
+
+        try:
+            response.raise_for_status()
             content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
             chunks = []
             total = 0
@@ -153,20 +219,19 @@ def fetch(
                 total += len(chunk)
                 if total > max_bytes:
                     return FetchResult(
-                        ok=False, url=url, final_url=response.url, status_code=response.status_code,
+                        ok=False, url=url, final_url=current,
+                        status_code=response.status_code,
                         error=f"File exceeded {max_bytes} byte limit.",
                     )
                 chunks.append(chunk)
             return FetchResult(
                 ok=True,
                 url=url,
-                final_url=response.url,
+                final_url=current,
                 body=b"".join(chunks),
                 content_type=content_type,
                 status_code=response.status_code,
             )
         except requests.RequestException as exc:
-            last_error = str(exc)
-            if attempt < max_retries:
-                time.sleep(2.0 * (attempt + 1))
-    return FetchResult(ok=False, url=url, error=last_error)
+            return FetchResult(ok=False, url=url, final_url=current,
+                               status_code=response.status_code, error=str(exc))

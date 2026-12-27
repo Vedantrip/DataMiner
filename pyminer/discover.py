@@ -203,6 +203,13 @@ def keyword_terms(cfg: Config) -> list[str]:
     return terms
 
 
+def allowlist_guard(cfg: Config):
+    """A policy check for fetch. Every hop, sitemap and detail page uses it."""
+    def guard(url: str) -> tuple[bool, str]:
+        return is_allowed_url(url, cfg.allowed_domains)
+    return guard
+
+
 def _compile(pattern: str) -> re.Pattern | None:
     if not pattern:
         return None
@@ -220,11 +227,17 @@ def sitemap_urls(source: Source, cfg: Config, robots: RobotsCache, session, thro
     root = f"{parsed.scheme}://{parsed.netloc}"
     queue = robots.sitemaps(source.url) or [_join(root, "/sitemap.xml")]
     max_sitemaps = int(cfg.discovery["max_sitemaps"])
+    guard = allowlist_guard(cfg)
     seen: set[str] = set()
     pages: list[str] = []
     while queue and len(seen) < max_sitemaps:
         sitemap = queue.pop(0)
         if sitemap in seen:
+            continue
+        # A sitemap is a document too. Check it before it is fetched, not
+        # after its URLs come back.
+        allowed, _ = is_allowed_url(sitemap, cfg.allowed_domains)
+        if not allowed:
             continue
         seen.add(sitemap)
         ok, _ = robots.allows(sitemap)
@@ -235,12 +248,13 @@ def sitemap_urls(source: Source, cfg: Config, robots: RobotsCache, session, thro
             timeout=float(cfg.settings["timeout"]),
             max_bytes=int(cfg.settings["max_bytes"]),
             max_retries=int(cfg.settings["max_retries"]),
+            guard=guard,
         )
         if not result.ok:
             continue
         urls, children = parse_sitemap(result.body)
-        pages.extend(urls)
-        queue.extend(children)
+        pages.extend(url for url in urls if is_allowed_url(url, cfg.allowed_domains)[0])
+        queue.extend(url for url in children if is_allowed_url(url, cfg.allowed_domains)[0])
     return pages
 
 
@@ -257,6 +271,7 @@ def listing_urls(
     """Walk a listing page and its 'next' pages, collecting document links."""
     include_re = _compile(source.url_pattern)
     exclude_re = _compile(source.exclude_pattern)
+    guard = allowlist_guard(cfg)
     seen_pages: set[str] = set()
     queue = [source.url]
     found: dict[str, dict] = {}
@@ -275,6 +290,7 @@ def listing_urls(
             timeout=float(cfg.settings["timeout"]),
             max_bytes=int(cfg.settings["max_bytes"]),
             max_retries=int(cfg.settings["max_retries"]),
+            guard=guard,
         )
         if not result.ok:
             continue
@@ -312,6 +328,7 @@ def listing_urls(
             timeout=float(cfg.settings["timeout"]),
             max_bytes=int(cfg.settings["max_bytes"]),
             max_retries=int(cfg.settings["max_retries"]),
+            guard=guard,
         )
         if not detail.ok:
             continue

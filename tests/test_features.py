@@ -205,7 +205,8 @@ class RobotsRuleTests(unittest.TestCase):
             status_code = status
             text = ""
         with mock.patch.object(fetch.requests, "get", return_value=Response()):
-            return fetch.RobotsCache("test-agent").allows("https://files.example.in/a.pdf")[0]
+            cache = fetch.RobotsCache("test-agent", check_addresses=False)
+            return cache.allows("https://files.example.in/a.pdf")[0]
 
     def test_missing_robots_txt_allows(self):
         # A file host answers 403 for a robots.txt that is not there.

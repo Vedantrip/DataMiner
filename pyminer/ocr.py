@@ -39,6 +39,36 @@ def text_quality(text: str, pages: int) -> dict:
     }
 
 
+_WINDOWS_TESSERACT_PATHS = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+)
+
+
+def _find_tesseract(pytesseract) -> None:
+    """Point pytesseract at the Tesseract program when it is not on PATH."""
+    import os
+    import shutil
+
+    current = pytesseract.pytesseract.tesseract_cmd
+    # The default value is the bare name "tesseract", so check that it runs.
+    if current and (os.path.isfile(current) or shutil.which(current)):
+        return
+    found = shutil.which("tesseract")
+    if found:
+        pytesseract.pytesseract.tesseract_cmd = found
+        return
+    for raw in _WINDOWS_TESSERACT_PATHS:
+        if os.path.isfile(raw):
+            pytesseract.pytesseract.tesseract_cmd = raw
+            return
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        raw = os.path.join(local, "Programs", "Tesseract-OCR", "tesseract.exe")
+        if os.path.isfile(raw):
+            pytesseract.pytesseract.tesseract_cmd = raw
+
+
 def ocr_available() -> tuple[bool, str]:
     try:
         import pytesseract  # noqa: F401
@@ -50,6 +80,7 @@ def ocr_available() -> tuple[bool, str]:
     try:
         import pytesseract
 
+        _find_tesseract(pytesseract)
         pytesseract.get_tesseract_version()
     except Exception:
         return False, (
