@@ -458,7 +458,8 @@ def list_evidence(conn: sqlite3.Connection, document_id: int) -> list[dict]:
         for row in conn.execute(
             "SELECT id, document_id, page_number, quote, evidence_type, ministry, project, "
             "theme, coder, notes, publication_date, organisation, verification_status, "
-            "research_relevance, created_at FROM evidence WHERE document_id = ? ORDER BY id",
+            "verified_by, verified_at, research_relevance, created_at "
+            "FROM evidence WHERE document_id = ? ORDER BY id",
             (document_id,),
         )
     ]

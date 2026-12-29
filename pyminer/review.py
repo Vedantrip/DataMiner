@@ -65,6 +65,11 @@ PAGE = """<!doctype html>
   .sug .terms { color: var(--muted); font-size: 12px; }
   .code .quote { font-style: italic; margin: 4px 0; }
   .code .meta { color: var(--muted); font-size: 12px; }
+  .code .actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .code.verified { border-left-color: #1e7a3c; }
+  .code.rejected { border-left-color: #c0392b; opacity: .75; }
+  .code .badge.verified { background: #e6f4ea; }
+  .code .badge.rejected { background: #fde2e2; }
   form { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: #fafafa; }
   form .wide { grid-column: 1 / -1; }
   form label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
@@ -135,7 +140,10 @@ async function loadDocs() {
   const params = new URLSearchParams({ limit: "60", filter });
   if (q) params.set("q", q);
   const data = await api("/api/documents?" + params.toString());
-  $("stats").textContent = data.documents + " documents, " + data.evidence + " codes";
+  const v = data.verification || {};
+  $("stats").textContent = data.documents + " documents, " + data.evidence + " codes ("
+    + (v.verified || 0) + " verified, " + (v.rejected || 0) + " rejected, "
+    + (v.unreviewed || 0) + " unreviewed)";
   const list = $("list");
   list.innerHTML = "";
   data.items.forEach((item) => {
@@ -168,12 +176,36 @@ async function openDoc(id) {
   loadDocs();
 }
 
+async function setStatus(id, status) {
+  const by = $("coder").value.trim();
+  if ((status === "verified" || status === "rejected") && !by) {
+    alert("Type your name in Coder first. A code needs a named reviewer.");
+    return;
+  }
+  try {
+    await api("/api/evidence/" + id + "/verification", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, by }),
+    });
+    openDoc(current.id);
+  } catch (error) { alert(error.message); }
+}
+
 function renderCodes(codes) {
   const box = $("codes");
   box.innerHTML = "";
+  if (!codes.length) {
+    const empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "No codes on this document yet.";
+    box.appendChild(empty);
+    return;
+  }
   codes.forEach((code) => {
+    const status = code.verification_status || "unreviewed";
     const div = document.createElement("div");
-    div.className = "code";
+    div.className = "code " + status;
     const quote = document.createElement("div");
     quote.className = "quote";
     quote.textContent = '"' + code.quote + '"';
@@ -181,13 +213,32 @@ function renderCodes(codes) {
     m.className = "meta";
     m.textContent = [code.evidence_type, code.page_number ? "page " + code.page_number : "",
       code.ministry, code.project, code.theme, code.coder].filter(Boolean).join(" · ");
+    const st = document.createElement("span");
+    st.className = "badge " + status;
+    st.textContent = status + (code.verified_by ? " by " + code.verified_by : "");
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const verify = document.createElement("button");
+    verify.className = "primary";
+    verify.textContent = "Verify";
+    verify.disabled = status === "verified";
+    verify.onclick = () => setStatus(code.id, "verified");
+    const reject = document.createElement("button");
+    reject.textContent = "Reject";
+    reject.disabled = status === "rejected";
+    reject.onclick = () => setStatus(code.id, "rejected");
+    const reset = document.createElement("button");
+    reset.textContent = "Unreviewed";
+    reset.disabled = status === "unreviewed";
+    reset.onclick = () => setStatus(code.id, "unreviewed");
     const del = document.createElement("button");
     del.textContent = "Delete";
     del.onclick = async () => {
       await api("/api/evidence/" + code.id, { method: "DELETE" });
       openDoc(current.id);
     };
-    div.append(quote, m, del);
+    actions.append(verify, reject, reset, del);
+    div.append(quote, m, st, actions);
     box.appendChild(div);
   });
 }
@@ -319,7 +370,8 @@ def make_handler(db_path: Path, keywords=None):
                         "AND COALESCE(extracted_text, '') != ''"
                     ).fetchone()[0]
                     codes = conn.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
-                    self._json({"items": items, "documents": total, "evidence": codes})
+                    self._json({"items": items, "documents": total, "evidence": codes,
+                                "verification": db.evidence_status_counts(conn)})
                 finally:
                     conn.close()
                 return
@@ -372,14 +424,15 @@ def make_handler(db_path: Path, keywords=None):
             self._json({"error": "unknown path"}, 404)
 
         def do_POST(self) -> None:
-            if urlsplit(self.path).path != "/api/evidence":
+            path = urlsplit(self.path).path
+            if path.startswith("/api/evidence/") and path.endswith("/verification"):
+                self._verify(path)
+                return
+            if path != "/api/evidence":
                 self._json({"error": "unknown path"}, 404)
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            try:
-                payload = json.loads(self.rfile.read(length) or b"{}")
-            except json.JSONDecodeError:
-                self._json({"error": "invalid JSON"}, 400)
+            payload = self._read_json()
+            if payload is None:
                 return
             conn = db.connect(db_path)
             try:
@@ -390,6 +443,46 @@ def make_handler(db_path: Path, keywords=None):
             finally:
                 conn.close()
             self._json({"id": evidence_id}, 201)
+
+        def _read_json(self) -> dict | None:
+            """Read the request body, or send a 400 and return None."""
+            length = int(self.headers.get("Content-Length", "0"))
+            try:
+                return json.loads(self.rfile.read(length) or b"{}")
+            except json.JSONDecodeError:
+                self._json({"error": "invalid JSON"}, 400)
+                return None
+
+        def _verify(self, path: str) -> None:
+            """Mark one code verified, rejected or unreviewed. A human does this."""
+            middle = path[len("/api/evidence/"):-len("/verification")]
+            try:
+                evidence_id = int(middle.strip("/"))
+            except ValueError:
+                self._json({"error": "bad id"}, 400)
+                return
+            payload = self._read_json()
+            if payload is None:
+                return
+            status = (payload.get("status") or "").strip().lower()
+            reviewer = (payload.get("by") or "").strip()
+            if status not in db.VERIFICATION_STATUSES:
+                self._json({"error": f"status must be one of {db.VERIFICATION_STATUSES}"}, 400)
+                return
+            if status in ("verified", "rejected") and not reviewer:
+                self._json({"error": "A code needs a named reviewer. Type your name in Coder."}, 400)
+                return
+            conn = db.connect(db_path)
+            try:
+                changed = db.set_evidence_verification(
+                    conn, evidence_id, status, reviewed_by=reviewer, now=_now()
+                )
+            finally:
+                conn.close()
+            if changed:
+                self._json({"id": evidence_id, "status": status, "by": reviewer})
+            else:
+                self._json({"error": "not found"}, 404)
 
         def do_DELETE(self) -> None:
             path = urlsplit(self.path).path

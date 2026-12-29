@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pyminer import cli, db, fetch, ocr, search, verify
+from pyminer import cli, db, fetch, ocr, readiness, search, verify
 from pyminer.config import load_config
 
 
@@ -26,6 +26,42 @@ def _queue_row(url: str, score: float = 5.0) -> dict:
         "url": url, "host": url.split("/")[2], "source_name": "MoD",
         "found_via": "listing", "title": "T", "score": score,
     }
+
+
+class ReadinessTests(unittest.TestCase):
+    def test_verified_matrix_counts_verified_codes_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "data" / "test.sqlite3")
+            doc_id = db.upsert_document(conn, {
+                "url": "https://mod.gov.in/files/a.pdf", "title": "A", "issuer": "MoD",
+                "status": "collected", "extracted_text": "policy text",
+            })
+            first = db.add_evidence(conn, {
+                "document_id": doc_id, "quote": "a policy", "theme": "ai_governance",
+                "evidence_type": "policy_statement",
+            }, "2026-01-01T00:00:00+00:00")
+            db.add_evidence(conn, {
+                "document_id": doc_id, "quote": "an audit", "theme": "ai_governance",
+                "evidence_type": "audit_finding",
+            }, "2026-01-01T00:00:00+00:00")
+
+            draft = readiness.build(conn)
+            self.assertEqual(draft["total_codes"], 2)
+            verified = readiness.build(conn, verified_only=True)
+            self.assertEqual(verified["total_codes"], 0)
+
+            self.assertTrue(db.set_evidence_verification(
+                conn, first, "verified", reviewed_by="vt", now="2026-01-02T00:00:00+00:00"))
+            verified = readiness.build(conn, verified_only=True)
+            self.assertEqual(verified["total_codes"], 1)
+            self.assertEqual(verified["rows"][0]["policy_codes"], 1)
+            self.assertEqual(verified["rows"][0]["assurance_codes"], 0)
+
+            paths = readiness.write(conn, Path(tmp) / "exports")
+            self.assertIn("human-verified", paths["readiness_md"].read_text(encoding="utf-8"))
+            draft_text = paths["readiness_draft_md"].read_text(encoding="utf-8")
+            self.assertIn("draft", draft_text.splitlines()[0].lower())
+            conn.close()
 
 
 class QueueGateTests(unittest.TestCase):

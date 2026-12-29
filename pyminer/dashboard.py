@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import db
+from . import db, review
+from .search import build_index
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -248,7 +250,7 @@ PAGE = r"""<!doctype html>
 <header>
   <h1>PyMiner dashboard</h1>
   <span class="badge" id="jobbadge">idle</span>
-  <a href="http://127.0.0.1:8765/" target="_blank">Evidence review screen</a>
+  <a href="/review" target="_blank">Evidence review screen</a>
   <span class="hint" id="jobinfo"></span>
 </header>
 <main>
@@ -501,31 +503,22 @@ pollJob();
 
 
 def make_handler(db_path: Path, config_path: Path | None):
-    class Handler(BaseHTTPRequestHandler):
+    # The review screen runs inside this server, so the header link always
+    # works and you do not need a second `review` command in another window.
+    review_handler = review.make_handler(Path(db_path))
+
+    class Handler(review_handler):
         server_version = "PyMinerDashboard/0.1"
 
-        def log_message(self, *_args):
-            return
-
-        def _send(self, status, body, content_type, headers=None):
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            for name, value in (headers or {}).items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _json(self, payload, status=200):
-            self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
-
+        # _send, _json and log_message come from the review handler.
         def do_GET(self):
             parts = urlsplit(self.path)
             path = parts.path
             if path == "/":
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if path in ("/review", "/review/"):
+                self._send(200, review.PAGE.encode("utf-8"), "text/html; charset=utf-8")
                 return
             if path == "/api/status":
                 conn = db.connect(db_path)
@@ -580,11 +573,14 @@ def make_handler(db_path: Path, config_path: Path | None):
                 snap = _job_snapshot()
                 self._json({"lines": lines, "cursor": after + len(lines), "running": snap["status"] == "running"})
                 return
-            self._json({"error": "unknown path"}, 404)
+            # Documents, codes and the coding sheet belong to the review screen.
+            review_handler.do_GET(self)
 
         def do_POST(self):
-            parts = urlsplit(self.path)
-            path = parts.path
+            path = urlsplit(self.path).path
+            if path not in ("/api/run", "/api/queue", "/api/kill"):
+                review_handler.do_POST(self)
+                return
             length = int(self.headers.get("Content-Length", "0"))
             try:
                 payload = json.loads(self.rfile.read(length) or b"{}")
@@ -633,8 +629,6 @@ def make_handler(db_path: Path, config_path: Path | None):
                 self._json({"killed": killed})
                 return
 
-            self._json({"error": "unknown path"}, 404)
-
     return Handler
 
 
@@ -643,8 +637,28 @@ def make_server(db_path: Path, port: int = 8766, config_path: Path | None = None
     return ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
 
 
+def ensure_search_index(db_path: Path) -> int:
+    """Build the text index once when it is missing.
+
+    The review screen searches this index. An empty index makes every search
+    return nothing, so the dashboard fills it on first start.
+    """
+    conn = db.connect(Path(db_path))
+    try:
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM documents_fts").fetchone()[0]
+        except sqlite3.OperationalError:
+            count = 0
+        if count:
+            return int(count)
+        return build_index(conn)
+    finally:
+        conn.close()
+
+
 def serve(db_path: Path, port: int = 8766, open_browser: bool = False,
           config_path: Path | None = None) -> None:
+    print(f"Search index ready: {ensure_search_index(db_path)} document(s).")
     server = make_server(db_path, port, config_path)
     host, real_port = server.server_address[:2]
     url = f"http://{host}:{real_port}/"

@@ -158,6 +158,34 @@ class ReviewServerTests(unittest.TestCase):
         status, _ = _request(self.base + f"/api/evidence/{evidence_id}", method="DELETE")
         self.assertEqual(status, 404)
 
+    def test_verify_and_reject_endpoint(self):
+        status, body = _request(self.base + "/api/evidence", method="POST", payload={
+            "document_id": self.doc_id, "quote": "cyber attack",
+            "page_number": 2, "evidence_type": "reported_incident",
+        })
+        self.assertEqual(status, 201)
+        evidence_id = json.loads(body)["id"]
+        url = self.base + f"/api/evidence/{evidence_id}/verification"
+
+        # A named human reviewer is required, so a blank name fails.
+        status, _ = _request(url, method="POST", payload={"status": "verified", "by": ""})
+        self.assertEqual(status, 400)
+
+        status, body = _request(url, method="POST", payload={"status": "verified", "by": "vt"})
+        self.assertEqual(status, 200)
+        status, body = _request(self.base + f"/api/documents/{self.doc_id}")
+        code = json.loads(body)["evidence"][0]
+        self.assertEqual(code["verification_status"], "verified")
+        self.assertEqual(code["verified_by"], "vt")
+
+        status, body = _request(url, method="POST", payload={"status": "rejected", "by": "vt"})
+        self.assertEqual(status, 200)
+        status, body = _request(self.base + f"/api/documents/{self.doc_id}")
+        self.assertEqual(json.loads(body)["evidence"][0]["verification_status"], "rejected")
+
+        status, _ = _request(url, method="POST", payload={"status": "maybe", "by": "vt"})
+        self.assertEqual(status, 400)
+
     def test_bad_evidence_returns_400(self):
         status, _ = _request(self.base + "/api/evidence", method="POST", payload={
             "document_id": self.doc_id, "quote": "",
@@ -167,6 +195,71 @@ class ReviewServerTests(unittest.TestCase):
     def test_unknown_document_returns_404(self):
         status, _ = _request(self.base + "/api/documents/999")
         self.assertEqual(status, 404)
+
+
+class DashboardReviewTests(unittest.TestCase):
+    """The review screen must load from the dashboard, on the same port."""
+
+    def setUp(self):
+        from pyminer import dashboard
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmp.name) / "data" / "test.sqlite3"
+        conn = db.connect(self.db_path)
+        self.doc_id = db.upsert_document(conn, {
+            "url": "https://mod.gov.in/files/r.pdf",
+            "title": "Annual Review",
+            "issuer": "MoD",
+            "status": "collected",
+            "extracted_text": "[PAGE 1]\nA cyber attack hit the network.\n",
+            "extracted_chars": 39,
+        })
+        conn.close()
+        self.server = dashboard.make_server(self.db_path, port=0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        host, port = self.server.server_address[:2]
+        self.base = f"http://{host}:{port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self._tmp.cleanup()
+
+    def test_review_page_and_verify_share_the_dashboard_port(self):
+        status, body = _request(self.base + "/review")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Evidence review", body)
+
+        status, body = _request(self.base + "/api/documents")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["documents"], 1)
+
+        status, body = _request(self.base + "/api/evidence", method="POST", payload={
+            "document_id": self.doc_id, "quote": "cyber attack",
+            "evidence_type": "reported_incident", "coder": "vt",
+        })
+        self.assertEqual(status, 201)
+        evidence_id = json.loads(body)["id"]
+
+        status, _ = _request(
+            self.base + f"/api/evidence/{evidence_id}/verification",
+            method="POST", payload={"status": "verified", "by": "vt"},
+        )
+        self.assertEqual(status, 200)
+
+        # Unknown paths fall through to the review handler, not the dashboard.
+        status, _ = _request(self.base + "/api/unknown")
+        self.assertEqual(status, 404)
+
+    def test_serve_builds_the_search_index_when_missing(self):
+        from pyminer import dashboard
+
+        self.assertEqual(dashboard.ensure_search_index(self.db_path), 1)
+        status, body = _request(self.base + "/api/documents?q=cyber")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["items"][0]["title"], "Annual Review")
 
 
 if __name__ == "__main__":

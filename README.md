@@ -166,12 +166,14 @@ Each row becomes a document with type `parliamentary_qa` and one structured reco
 ## Evidence coding
 
 `python miner.py review` starts a local screen at `http://127.0.0.1:8765/`. Nothing leaves your computer.
+The dashboard serves the same screen at `/review`, so the header link always works while the dashboard runs.
 
 1. Pick a document on the left, or search its text.
 2. Select a passage in the stored text. The tool copies it to the quote box and fills the page number.
 3. Or click one of the **Suggested quotes** under the text. The tool fills the quote and page for you.
 3. Set the evidence type, ministry, project, theme and coder, then press **Save code**.
-4. Press **Download coding sheet** to get `coding_sheet.csv`.
+4. Type your name in **Coder**, then press **Verify** or **Reject** on a code. **Unreviewed** clears the decision.
+5. Press **Download coding sheet** to get `coding_sheet.csv`.
 
 Evidence types: `reported_incident`, `controlled_demonstration`, `policy_statement`, `capability_announcement`, `procurement_record`, `audit_finding`, `budget_figure`, `other`.
 
@@ -218,6 +220,11 @@ A document with no date in the file name, the page or the title page gets `nd`, 
 Page numbers are PDF page numbers, not the number printed on the page. A cover page moves the two apart. Check the page in a PDF viewer before you publish a quote.
 
 The same export writes `evidence_matrix.csv` and `evidence_matrix.md`. The matrix counts codes per theme and evidence type. It shows which themes have one code only, so you can see thin evidence before you draw a conclusion.
+
+The export also writes two readiness matrices. Both group codes into four pillars: policy and guidance, independent assurance, capability and spend, and observed incidents. The readiness level is the number of pillars that have a code (0 to 4). The matrix is a map of evidence coverage, not an official score, and it lists the source link for each document.
+
+- `india_readiness_matrix.csv` and `india_readiness_matrix.md` count human-verified codes only. This is the matrix to cite.
+- `india_readiness_matrix_draft.csv` and `india_readiness_matrix_draft.md` count every code, including unverified ones. Keep this as a working draft.
 
 ## Search
 
@@ -298,6 +305,8 @@ To rebuild a dataset, use the same code version and the same hashes. A changed h
 - `data/exports/references.bib` — BibTeX entries for the documents that carry codes
 - `data/exports/evidence_matrix.csv` — counts per theme and evidence type
 - `data/exports/evidence_matrix.md` — the same matrix as a Markdown table
+- `data/exports/india_readiness_matrix.csv` — readiness pillars and levels per capability area, with source links
+- `data/exports/india_readiness_matrix.md` — the readiness matrix with a source link for each document
 - `data/exports/summary.json` — counts by status, source, type, category and evidence code
 
 ## Document status
