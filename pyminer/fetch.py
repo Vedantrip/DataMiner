@@ -34,14 +34,27 @@ class FetchResult:
 
 
 class RobotsCache:
-    """Fetch robots.txt once per host and reuse the answer for every URL."""
+    """Fetch robots.txt once per host and reuse the answer for every URL.
 
-    def __init__(self, user_agent: str, timeout: int = 10, check_addresses: bool = True):
+    The robots.txt request goes through the same guarded download as a
+    document: the allowlist and the address rule are checked on every redirect
+    hop, the size is limited, the peer address is checked, and the streamed
+    response is always closed.
+    """
+
+    MAX_BYTES = 512 * 1024
+
+    def __init__(self, user_agent: str, timeout: int = 10, check_addresses: bool = True,
+                 session: requests.Session | None = None,
+                 throttle: HostThrottle | None = None, guard=None):
         self.user_agent = user_agent
         self.timeout = timeout
         # A robots.txt request is a request too. Do not send it to a local or
         # private address, even when the name is on the allowlist.
         self.check_addresses = check_addresses
+        self.guard = guard
+        self._session = session
+        self._throttle = throttle or HostThrottle(0)
         self._lock = threading.Lock()
         self._entries: dict[str, RobotsEntry] = {}
 
@@ -68,32 +81,40 @@ class RobotsCache:
 
     def _load(self, host_key: str) -> RobotsEntry:
         robots_url = f"{host_key}/robots.txt"
-        if self.check_addresses:
-            safe, reason = safety.check_public_url(robots_url)
-            if not safe:
-                return RobotsEntry(False, None, f"robots.txt host refused: {reason}", [])
+        if self._session is None:
+            self._session = make_session(self.user_agent)
         try:
-            response = requests.get(
-                robots_url, headers={"User-Agent": self.user_agent}, timeout=self.timeout
+            result = fetch(
+                robots_url, self._session, self._throttle,
+                timeout=float(self.timeout), max_bytes=self.MAX_BYTES,
+                max_retries=0, guard=self.guard,
+                allow_private=not self.check_addresses, max_redirects=3,
             )
-        except requests.RequestException as exc:
+        except Exception as exc:  # a guard or a fake response must not crash a run
             return RobotsEntry(False, None, f"robots.txt could not be checked: {exc}", [])
-        if response.status_code == 429:
-            return RobotsEntry(False, None, "robots.txt answered HTTP 429.", [])
-        if 400 <= response.status_code < 500:
-            # RFC 9309: a robots.txt that is not there puts no limit on the
-            # crawler. Many file hosts answer 403 for a missing file.
-            return RobotsEntry(True, None, "", [])
-        if response.status_code >= 500:
-            return RobotsEntry(False, None, f"robots.txt returned HTTP {response.status_code}.", [])
+        status = result.status_code
+        if not result.ok:
+            if status == 429:
+                return RobotsEntry(False, None, "robots.txt answered HTTP 429.", [])
+            if 400 <= status < 500:
+                # RFC 9309: a robots.txt that is not there puts no limit on the
+                # crawler. Many file hosts answer 403 for a missing file.
+                return RobotsEntry(True, None, "", [])
+            if status >= 500:
+                return RobotsEntry(False, None, f"robots.txt returned HTTP {status}.", [])
+            # No status means the request itself failed: fail closed.
+            return RobotsEntry(
+                False, None, f"robots.txt could not be checked: {result.error}", []
+            )
+        text = result.body.decode("utf-8", "replace")
         sitemaps = []
-        for line in response.text.splitlines():
+        for line in text.splitlines():
             key, _, value = line.partition(":")
             if key.strip().lower() == "sitemap" and value.strip():
                 sitemaps.append(value.strip())
         parser = RobotFileParser()
         parser.set_url(robots_url)
-        parser.parse(response.text.splitlines())
+        parser.parse(text.splitlines())
         return RobotsEntry(True, parser, "", sitemaps)
 
 
@@ -209,6 +230,15 @@ def fetch(
             continue
 
         try:
+            # The safety check resolved the name before the request. The HTTP
+            # client resolved it again when it connected. Check the address
+            # that really answered before any body is read.
+            peer_ok, peer_reason = safety.check_peer_address(
+                response, current, allow_private=allow_private
+            )
+            if not peer_ok:
+                return FetchResult(ok=False, url=url, final_url=current,
+                                   status_code=response.status_code, error=peer_reason)
             response.raise_for_status()
             content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
             chunks = []
@@ -235,3 +265,7 @@ def fetch(
         except requests.RequestException as exc:
             return FetchResult(ok=False, url=url, final_url=current,
                                status_code=response.status_code, error=str(exc))
+        finally:
+            # Close every stream, including one that hit the size limit or a
+            # read error, so the socket goes back at once.
+            response.close()

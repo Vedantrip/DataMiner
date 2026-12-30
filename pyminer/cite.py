@@ -97,12 +97,29 @@ def reference(row: dict, accessed: str) -> str:
     return " ".join(parts)
 
 
+VERIFIED_NOTICE = (
+    "Every entry below comes from a code that a named human reviewer marked "
+    "verified. Check the title, the issuing organisation, the publication date, "
+    "the URL and the page number against the original document before you "
+    "publish. The page number is the PDF page number, which can differ from the "
+    "number printed on the page."
+)
+
+DRAFT_NOTICE = (
+    "This file comes from the coding sheet, so it includes codes that no human "
+    "has verified. Do not treat it as a list of confirmed citations. For the "
+    "verified list, read `citations_verified.md`."
+)
+
+
 def citations_markdown(rows: list[dict], accessed: str) -> str:
     if not rows:
-        return "# Citations\n\nNo evidence codes yet. Code a quote first.\n"
+        return "# Citations (draft)\n\nNo evidence codes yet. Code a quote first.\n"
     keys = cite_keys(rows)
     lines = [
-        "# Citations",
+        "# Citations (draft)",
+        "",
+        DRAFT_NOTICE,
         "",
         f"Built from the coding sheet. Accessed {accessed}.",
         "",
@@ -123,6 +140,45 @@ def citations_markdown(rows: list[dict], accessed: str) -> str:
         for name in ("ministry", "project", "coder", "notes"):
             if row.get(name):
                 lines.append(f"- {name}: {row[name]}")
+        lines.append("")
+        lines.append(reference(row, accessed))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def verified_markdown(rows: list[dict], accessed: str) -> str:
+    """References from human-verified codes only, with the reviewer shown."""
+    if not rows:
+        return (
+            "# Citations (verified)\n\n"
+            "No human-verified codes yet. Open the review screen (the link on the "
+            "dashboard, or `python miner.py review`) and press Verify on a code. "
+            "`citations_draft.md` shows every code.\n"
+        )
+    keys = cite_keys(rows)
+    lines = [
+        "# Citations (verified)",
+        "",
+        VERIFIED_NOTICE,
+        "",
+        f"Built on {accessed} from human-verified codes only.",
+        "",
+    ]
+    for row in rows:
+        key = keys[int(row["id"])]
+        page = f"page {row['page_number']}" if row.get("page_number") else "page not recorded"
+        label = " · ".join(
+            part for part in (
+                page, row.get("evidence_type") or "", row.get("theme") or "",
+                f"verified by {row['verified_by']}" if row.get("verified_by") else "",
+            ) if part
+        )
+        lines.append(f"## [{key}] {label}")
+        lines.append("")
+        lines.append(f"> {' '.join((row.get('quote') or '').split())}")
+        lines.append("")
+        if row.get("research_relevance"):
+            lines.append(f"- relevance: {row['research_relevance']}")
         lines.append("")
         lines.append(reference(row, accessed))
         lines.append("")
@@ -161,10 +217,18 @@ def write(conn: sqlite3.Connection, export_dir: Path) -> dict[str, Path]:
     export_dir.mkdir(parents=True, exist_ok=True)
     accessed = datetime.now(timezone.utc).date().isoformat()
     rows = db.coding_sheet(conn)
+    verified = db.final_evidence(conn)
 
-    md_path = export_dir / "citations.md"
-    md_path.write_text(citations_markdown(rows, accessed), encoding="utf-8")
+    draft_path = export_dir / "citations_draft.md"
+    draft_path.write_text(citations_markdown(rows, accessed), encoding="utf-8")
+
+    verified_path = export_dir / "citations_verified.md"
+    verified_path.write_text(verified_markdown(verified, accessed), encoding="utf-8")
 
     bib_path = export_dir / "references.bib"
-    bib_path.write_text(bibtex(rows, accessed), encoding="utf-8")
-    return {"citations": md_path, "references": bib_path}
+    bib_path.write_text(bibtex(verified, accessed), encoding="utf-8")
+    return {
+        "citations_draft": draft_path,
+        "citations_verified": verified_path,
+        "references": bib_path,
+    }

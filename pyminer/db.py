@@ -5,6 +5,10 @@ from pathlib import Path
 
 VERIFICATION_STATUSES = ("unreviewed", "verified", "rejected")
 
+# A structured record from a collector is a candidate until a named human
+# confirms it. Only confirmed records belong in the final analysis.
+RECORD_CONFIRMATIONS = ("unreviewed", "confirmed", "rejected")
+
 EVIDENCE_TYPES = (
     "reported_incident",
     "controlled_demonstration",
@@ -123,8 +127,15 @@ COLUMNS = {
     "research_relevance": ("evidence", "TEXT"),
     "verified_at": ("evidence", "TEXT"),
     "verified_by": ("evidence", "TEXT"),
+    # Quote checks are separate from the reading. A quote can sit in the text
+    # and on the page, yet a human has not checked its context or the source.
+    "context_verified": ("evidence", "INTEGER DEFAULT 0"),
+    "source_verified": ("evidence", "INTEGER DEFAULT 0"),
     "collector": ("documents", "TEXT"),
     "software_version": ("collection_runs", "TEXT"),
+    "confirmation": ("source_records", "TEXT DEFAULT 'unreviewed'"),
+    "confirmed_by": ("source_records", "TEXT"),
+    "confirmed_at": ("source_records", "TEXT"),
 }
 
 RECORD_FIELDS = (
@@ -179,6 +190,43 @@ def known_states(conn: sqlite3.Connection) -> dict[str, str]:
         row["url"]: row["status"] or ""
         for row in conn.execute("SELECT url, status FROM documents")
     }
+
+
+def backfill_document_metadata(conn: sqlite3.Connection) -> dict:
+    """Fill missing title or publication date from the stored first page text.
+
+    The fallback only touches empty fields. A date or title that came from
+    metadata, the URL or a file name is never replaced.
+    """
+    from .extract import published_date_from_text, title_from_text
+
+    rows = conn.execute(
+        "SELECT id, title, published_date, extracted_text FROM documents "
+        "WHERE COALESCE(extracted_text, '') != '' "
+        "AND (LOWER(COALESCE(content_type, '')) LIKE '%pdf%' "
+        "OR extracted_text LIKE '%[PAGE %') "
+        "AND (COALESCE(title, '') = '' OR COALESCE(published_date, '') = '')"
+    ).fetchall()
+    filled = {"titles": 0, "dates": 0}
+    for row in rows:
+        title = (row["title"] or "").strip()
+        date = (row["published_date"] or "").strip()
+        new_title = title or title_from_text(row["extracted_text"])
+        new_date = date or published_date_from_text(row["extracted_text"])
+        changed_title = bool(new_title and new_title != title)
+        changed_date = bool(new_date and new_date != date)
+        if not (changed_title or changed_date):
+            continue
+        if changed_title:
+            filled["titles"] += 1
+        if changed_date:
+            filled["dates"] += 1
+        conn.execute(
+            "UPDATE documents SET title = ?, published_date = ? WHERE id = ?",
+            (new_title, new_date, row["id"]),
+        )
+    conn.commit()
+    return filled
 
 
 def digest_index(conn: sqlite3.Connection) -> dict[str, int]:
@@ -572,6 +620,30 @@ def set_evidence_verification(
     return bool(cursor.rowcount)
 
 
+def set_evidence_checks(
+    conn: sqlite3.Connection, evidence_id: int, *,
+    context: bool | None = None, source: bool | None = None,
+    reviewed_by: str = "", now: str = "",
+) -> bool:
+    """Record the human checks that go beyond finding the text."""
+    fields = ["updated_at = ?"]
+    params: list = [now]
+    if context is not None:
+        fields.append("context_verified = ?")
+        params.append(1 if context else 0)
+    if source is not None:
+        fields.append("source_verified = ?")
+        params.append(1 if source else 0)
+    if len(fields) == 1:
+        return False
+    params.append(int(evidence_id))
+    cursor = conn.execute(
+        f"UPDATE evidence SET {', '.join(fields)} WHERE id = ?", params
+    )
+    conn.commit()
+    return bool(cursor.rowcount)
+
+
 def evidence_status_counts(conn: sqlite3.Connection) -> dict[str, int]:
     counts = {name: 0 for name in VERIFICATION_STATUSES}
     for row in conn.execute(
@@ -603,19 +675,44 @@ def final_evidence(conn: sqlite3.Connection) -> list[dict]:
 
 def upsert_source_record(conn: sqlite3.Connection, collector: str, record_key: str,
                          document_id: int | None, url: str, fields_json: str,
-                         now: str) -> None:
+                         now: str, confirmation: str | None = None,
+                         confirmed_by: str | None = None,
+                         confirmed_at: str | None = None) -> None:
     conn.execute(
-        "INSERT INTO source_records (collector, record_key, document_id, url, fields, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?) "
+        "INSERT INTO source_records (collector, record_key, document_id, url, fields, "
+        "created_at, confirmation, confirmed_by, confirmed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(collector, record_key) DO UPDATE SET document_id = excluded.document_id, "
-        "url = excluded.url, fields = excluded.fields",
-        (collector, record_key, document_id, url, fields_json, now),
+        "url = excluded.url, fields = excluded.fields, "
+        "confirmation = COALESCE(excluded.confirmation, source_records.confirmation), "
+        "confirmed_by = COALESCE(excluded.confirmed_by, source_records.confirmed_by), "
+        "confirmed_at = COALESCE(excluded.confirmed_at, source_records.confirmed_at)",
+        (collector, record_key, document_id, url, fields_json, now,
+         confirmation or "unreviewed", confirmed_by, confirmed_at),
     )
+
+
+def set_record_confirmation(
+    conn: sqlite3.Connection, record_id: int, status: str,
+    reviewed_by: str = "", now: str = "",
+) -> bool:
+    """A named human confirms or rejects one structured record."""
+    status = (status or "").strip().lower()
+    if status not in RECORD_CONFIRMATIONS:
+        raise ValueError(f"confirmation must be one of {RECORD_CONFIRMATIONS}.")
+    cursor = conn.execute(
+        "UPDATE source_records SET confirmation = ?, confirmed_by = ?, confirmed_at = ? "
+        "WHERE id = ?",
+        (status, reviewed_by.strip(), now if status != "unreviewed" else "", int(record_id)),
+    )
+    conn.commit()
+    return bool(cursor.rowcount)
 
 
 def source_records(conn: sqlite3.Connection, collector: str | None = None) -> list[dict]:
     sql = (
         "SELECT r.id, r.collector, r.record_key, r.document_id, r.url, r.fields, "
+        "r.confirmation, r.confirmed_by, r.confirmed_at, "
         "d.title AS document_title, d.published_date, d.issuer "
         "FROM source_records r LEFT JOIN documents d ON d.id = r.document_id"
     )

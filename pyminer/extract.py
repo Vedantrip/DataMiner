@@ -212,6 +212,10 @@ def extract_html(body: bytes | str) -> tuple[str, str, dict]:
         title = soup.title.get_text(" ", strip=True)
     if not title:
         title = meta.get("og:title", "")
+    if not title:
+        heading = soup.find("h1")
+        if heading is not None:
+            title = heading.get_text(" ", strip=True)
     text = soup.get_text("\n", strip=True)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return title, text, meta
@@ -225,4 +229,121 @@ def published_date_from_meta(meta: dict) -> str:
         parsed = normalise_date(value)
         if parsed:
             return parsed
+    return ""
+
+
+# Fallback for PDFs and pages without a date or title in their metadata.
+_PAGE_SPLIT_RE = re.compile(r"\n?\[PAGE \d+\]\n?")
+_MONTH_RE = r"(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)"
+_FULL_DATE_PATTERNS = (
+    re.compile(rf"\b\d{{1,2}}\s+{_MONTH_RE}\.?,?\s+\d{{4}}\b", re.IGNORECASE),
+    re.compile(rf"\b{_MONTH_RE}\.?\s+\d{{1,2}},?\s+\d{{4}}\b", re.IGNORECASE),
+    re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b"),
+    re.compile(r"\b\d{4}[/-]\d{2}[/-]\d{2}\b"),
+)
+_MONTH_YEAR_RE = re.compile(rf"\b({_MONTH_RE})\.?,?\s+(\d{{4}})\b", re.IGNORECASE)
+
+_TITLE_SKIP_RE = re.compile(
+    r"^(page\s+\d+(\s+of\s+\d+)?|table of contents|contents|index|email|password|"
+    r"error\b.*|an? (internal )?(server )?error\b.*|error code:?.*|login.*|"
+    r"sign in.*|https?://\S+|\d+|note:?)$",
+    re.IGNORECASE,
+)
+_TITLE_CONNECTORS = {
+    "for", "of", "and", "or", "under", "on", "the", "to", "in", "by", "with",
+    "at", "from", "a", "an", "&", "-", "-", "–", "—",
+}
+
+
+def _first_page_text(text: str | None) -> str:
+    """Return the first page that has text, or the whole text if no page marks."""
+    text = text or ""
+    parts = _PAGE_SPLIT_RE.split(text)
+    if len(parts) == 1:
+        return text
+    for part in parts:
+        if part.strip():
+            return part
+    return ""
+
+
+def _is_upper(line: str) -> bool:
+    letters = [char for char in line if char.isalpha()]
+    if len(letters) < 4:
+        return False
+    return sum(1 for char in letters if char.isupper()) / len(letters) >= 0.8
+
+
+def _is_heading_line(line: str) -> bool:
+    if len(line) < 4 or len(line) > 200:
+        return False
+    if not line[0].isalpha():
+        return False
+    if sum(1 for char in line if char.isalpha()) < 4:
+        return False
+    if "|" in line or _TITLE_SKIP_RE.match(line):
+        return False
+    lowered = line.lower()
+    if "error occurred" in lowered or "error occured" in lowered:
+        return False
+    # A heading usually has no sentence punctuation or trailing colon.
+    return not line.endswith((":", ";"))
+
+
+def title_from_text(text: str | None, limit: int = 160) -> str:
+    """Take the first heading-like line from the first page text."""
+    body = _first_page_text(text)
+    lines = [" ".join(line.split()) for line in body.splitlines()]
+    lines = [line for line in lines if line]
+    heading = ""
+    for line in lines:
+        if not _is_heading_line(line):
+            if heading:
+                break
+            continue
+        if not heading:
+            heading = line
+            continue
+        if len(heading) + 1 + len(line) > limit:
+            break
+        last_word = heading.split()[-1].lower().strip(".,:;")
+        continues = (
+            last_word in _TITLE_CONNECTORS
+            or (_is_upper(heading) and _is_upper(line))
+        )
+        if not continues or heading.endswith((".", ",")):
+            break
+        heading = f"{heading} {line}"
+    return heading[:limit]
+
+
+def published_date_from_text(text: str | None, window: int = 3000) -> str:
+    """Find a date on the first page when metadata has none."""
+    page = _first_page_text(text)
+    sample = page[:window] if page.strip() else (text or "")[:window]
+    if not sample.strip():
+        return ""
+    # A date next to a label such as "Dated" or "Issued" is the best clue.
+    cue = re.search(
+        r"\b(?:dated|date|issued|published|released|last updated|as on|w\.e\.f\.?)\b[^\n]{0,40}",
+        sample, re.IGNORECASE,
+    )
+    if cue:
+        parsed = _date_in_text(cue.group(0))
+        if parsed:
+            return parsed
+    return _date_in_text(sample)
+
+
+def _date_in_text(sample: str) -> str:
+    for pattern in _FULL_DATE_PATTERNS:
+        for match in pattern.finditer(sample):
+            parsed = normalise_date(match.group(0))
+            if parsed:
+                return parsed
+    for match in _MONTH_YEAR_RE.finditer(sample):
+        month = _MONTHS.get(match.group(1)[:3].lower())
+        year = int(match.group(2))
+        if month and 1990 <= year <= datetime.now().year + 1:
+            return f"{year:04d}-{month:02d}"
     return ""

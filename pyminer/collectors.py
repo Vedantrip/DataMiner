@@ -54,6 +54,20 @@ FIELDS_BY_COLLECTOR = {
     SANSAD: SANSAD_FIELDS,
 }
 
+# Every record keeps the file it came from, the passage that produced it and
+# its page, so a reader can open the original. A record stays a candidate until
+# a named human confirms it.
+PROVENANCE_FIELDS = (
+    "record_id", "document_id", "source_url", "confirmation", "confirmed_by",
+    "page", "passage",
+)
+
+
+def column_names(collector: str) -> list[str]:
+    names = list(PROVENANCE_FIELDS)
+    names.extend(name for name in FIELDS_BY_COLLECTOR[collector] if name not in names)
+    return names
+
 SANSAD_REQUIRED = ("house", "question_number", "date", "subject", "question_text", "answer_text")
 
 _THREAT_WORDS = (
@@ -192,6 +206,10 @@ def parse_certin(text: str, title: str = "", url: str = "") -> dict | None:
         "category": category,
         "recommended_action": action,
         "source_url": url,
+        "passage": _section(
+            text, ("description",),
+            ("solution", "references", "software affected", "vulnerability type"),
+        ) or _clean(text)[:600],
     }
 
 
@@ -219,6 +237,7 @@ def parse_certin_index(text: str, url: str = "") -> list[dict]:
             "category": _threat_category(title),
             "recommended_action": "",
             "source_url": url,
+            "passage": _clean(match.group(0))[:600],
         })
     return rows
 
@@ -277,6 +296,7 @@ def parse_cag(text: str, title: str = "", url: str = "") -> list[dict]:
             "recommendation": body[:900],
             "page": page_of(text, start),
             "source_url": url,
+            "passage": body[:900],
         })
     # A report often repeats a recommendation in a summary list. Keep the
     # longest wording for each text so the page shows the full version.
@@ -341,6 +361,7 @@ def parse_mod_drdo(text: str, title: str = "", url: str = "",
                 "page": page,
                 "quote": sentence[:600],
                 "source_url": url,
+                "passage": flat[:600],
             })
             if len(rows) >= limit:
                 return rows
@@ -429,9 +450,12 @@ def import_sansad(conn: sqlite3.Connection, rows: list[dict], now: str) -> int:
         }
         document_id = db.upsert_document(conn, record)
         key = f"{row.get('house', '')}-{row.get('question_number', '')}".strip("-")
+        fields = dict(row)
+        fields["document_id"] = document_id
+        fields["passage"] = _sansad_text(row)[:900]
         db.upsert_source_record(
             conn, SANSAD, key or url, document_id, url,
-            json.dumps(row, ensure_ascii=False), now,
+            json.dumps(fields, ensure_ascii=False), now,
         )
         stored += 1
     conn.commit()
@@ -469,6 +493,15 @@ def build_records(conn: sqlite3.Connection, now: str, collector: str | None = No
     # A rebuild replaces the earlier pass, so a fixed parser does not leave
     # stale rows behind. Sansad rows come from CSV import and stay.
     targets = [collector] if collector else [CERT_IN, CAG, MOD_DRDO]
+    # Keep a human decision when a rebuild replaces the rows.
+    previous: dict[str, dict[str, dict]] = {}
+    for target in targets:
+        previous[target] = {
+            row["record_key"]: dict(row) for row in conn.execute(
+                "SELECT record_key, confirmation, confirmed_by, confirmed_at "
+                "FROM source_records WHERE collector = ?", (target,)
+            )
+        }
     conn.execute(
         "DELETE FROM source_records WHERE collector IN ("
         + ", ".join("?" for _ in targets) + ")", targets,
@@ -507,17 +540,26 @@ def build_records(conn: sqlite3.Connection, now: str, collector: str | None = No
             )
             keys = [f"doc-{document['id']}-{index}" for index, _ in enumerate(records, start=1)]
         for key, record in zip(keys, records):
+            # Keep the original file, passage and page next to the record.
+            record["document_id"] = int(document["id"])
+            record["source_url"] = record.get("source_url") or document["url"] or ""
+            record["passage"] = record.get("passage") or record.get("quote") or ""
+            before = previous.get(kind, {}).get(key) or {}
             db.upsert_source_record(
                 conn, kind, key, int(document["id"]), document["url"] or "",
                 json.dumps(record, ensure_ascii=False), now,
+                confirmation=before.get("confirmation"),
+                confirmed_by=before.get("confirmed_by"),
+                confirmed_at=before.get("confirmed_at"),
             )
         counts[kind] += len(records)
     conn.commit()
     return counts
 
 
-def record_rows(conn: sqlite3.Connection, collector: str) -> list[dict]:
-    """Flatten stored records for CSV export."""
+def record_rows(conn: sqlite3.Connection, collector: str,
+                confirmed_only: bool = False) -> list[dict]:
+    """Flatten stored records for CSV export, with their provenance."""
     fields = FIELDS_BY_COLLECTOR[collector]
     out = []
     for row in db.source_records(conn, collector):
@@ -525,8 +567,21 @@ def record_rows(conn: sqlite3.Connection, collector: str) -> list[dict]:
             values = json.loads(row["fields"] or "{}")
         except json.JSONDecodeError:
             values = {}
-        flat = {"record_id": row["id"], "document_id": row["document_id"]}
+        confirmation = row.get("confirmation") or "unreviewed"
+        if confirmed_only and confirmation != "confirmed":
+            continue
+        flat = {
+            "record_id": row["id"],
+            "document_id": row["document_id"] or values.get("document_id", ""),
+            "source_url": row["url"] or values.get("source_url", ""),
+            "confirmation": confirmation,
+            "confirmed_by": row.get("confirmed_by") or "",
+            "page": values.get("page", ""),
+            "passage": values.get("passage", ""),
+        }
         flat.update({name: ("" if values.get(name) is None else values.get(name, "")) for name in fields})
         flat["source_url"] = row["url"] or values.get("source_url", "")
+        flat["page"] = values.get("page", "")
+        flat["passage"] = values.get("passage", "")
         out.append(flat)
     return out

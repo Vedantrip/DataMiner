@@ -19,6 +19,9 @@ REGISTER_COLUMNS = (
 def export_all(conn: sqlite3.Connection, export_dir: Path) -> dict[str, Path]:
     export_dir.mkdir(parents=True, exist_ok=True)
     written: dict[str, Path] = {}
+    # Fill a missing title or publication date from the stored first page
+    # text before the register and citations are built.
+    db.backfill_document_metadata(conn)
 
     register = pd.read_sql_query(
         f"SELECT {REGISTER_COLUMNS} FROM documents ORDER BY id", conn
@@ -99,12 +102,21 @@ def export_all(conn: sqlite3.Connection, export_dir: Path) -> dict[str, Path]:
         (collectors.MOD_DRDO, "mod_drdo_ai"),
         (collectors.SANSAD, "sansad_qa"),
     ):
-        rows = collectors.record_rows(conn, collector)
-        columns = ["record_id", "document_id"] + list(collectors.FIELDS_BY_COLLECTOR[collector])
-        columns.append("source_url")
+        columns = collectors.column_names(collector)
+        # Every candidate record keeps its document, passage, page and URL.
+        # Only human-confirmed records go to the final-analysis file.
         path = export_dir / f"{name}.csv"
-        pd.DataFrame(rows, columns=columns).to_csv(path, index=False, encoding="utf-8-sig")
+        pd.DataFrame(
+            collectors.record_rows(conn, collector), columns=columns
+        ).to_csv(path, index=False, encoding="utf-8-sig")
         written[name] = path
+
+        confirmed_path = export_dir / f"{name}_confirmed.csv"
+        pd.DataFrame(
+            collectors.record_rows(conn, collector, confirmed_only=True),
+            columns=columns,
+        ).to_csv(confirmed_path, index=False, encoding="utf-8-sig")
+        written[f"{name}_confirmed"] = confirmed_path
 
     written.update(cite.write(conn, export_dir))
     written.update(matrix.write(conn, export_dir))

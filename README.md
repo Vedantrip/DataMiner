@@ -56,7 +56,7 @@ python miner.py mine
 | --- | --- |
 | `python miner.py validate` | Check the config, domains and source URLs. No network access. |
 | `python miner.py discover` | Find document URLs from sitemaps and listing pages, and queue them. |
-| `python miner.py verify` | Check that each saved quote sits in the stored text, on the page you recorded. |
+| `python miner.py verify` | Check that each saved quote sits in the stored text, on the page you recorded, and show the five separate checks. |
 | `python miner.py mine --discover` | Find new URLs, then collect them in the same run. |
 | `python miner.py mine` | Collect pending sources, then export. |
 | `python miner.py mine --dry-run` | List what would be collected now. |
@@ -88,6 +88,9 @@ python miner.py mine
 | `python miner.py sansad-import --file sheet.csv` | Import official questions and answers from CSV. |
 | `python miner.py evidence-status --list` | Show codes and their verification status. |
 | `python miner.py evidence-status --id 12 --status verified --by vt` | Verify one code. A reviewer name is required. |
+| `python miner.py evidence-status --id 12 --context --source --by vt` | Mark the context and the source of one code as checked. |
+| `python miner.py record-status --list` | Show structured collector records and their confirmation status. |
+| `python miner.py record-status --id 5 --status confirmed --by vt` | Confirm one structured record for final analysis. |
 | `python miner.py mine --priority 1` | Collect only core sources. |
 
 `python miner.py` with no arguments still collects and exports, as before.
@@ -151,7 +154,16 @@ A generic crawler reads one kind of page well and another badly. These collector
 
 A CERT-In listing page lists many advisories, so it gives one row per listed advisory. A detail page gives the full record. CERT-In guidelines are left to the evidence layer as policy documents.
 
-These rows are a starting point. They do not replace a human check of the quote and the page.
+These rows are a starting point. The parsers use patterns and keywords, so a record can be wrong: a recommendation can be missed, a paragraph about AI can be read as a project, or a date can be read from the wrong place. Do not treat a parsed record as an authoritative extraction.
+
+Every record keeps the original file, the passage, the page and the source URL that produced it. A new record starts as `unreviewed`. Only a named human can confirm it, and only confirmed records go to the `_confirmed.csv` files for the final analysis:
+
+```bash
+python miner.py record-status --list
+python miner.py record-status --id 5 --status confirmed --by vt
+```
+
+A rebuild of the records keeps the human decision for the same record key.
 
 ### Parliamentary questions and answers
 
@@ -205,14 +217,27 @@ python miner.py evidence-status --id 12 --status verified --by vt --relevance "S
 
 `final_evidence.csv` holds verified codes only. `coding_sheet.csv` keeps every code, with its status, so a reader can audit what was rejected and why.
 
+Finding a quote is not the same as confirming what it means. `python miner.py verify` keeps five checks apart:
+
+| Status | Meaning | Who sets it |
+| --- | --- | --- |
+| Text verified | The quote exists in the stored text. | `verify` |
+| Page verified | The quote is on the recorded page. | `verify` |
+| Context verified | The surrounding passage supports the reading. | A human, with `--context` |
+| Source verified | The original official file and issuing authority are confirmed. | A human, with `--source` |
+| Research verified | The evidence type and research relevance are confirmed. | A human, with `--status verified` and `--relevance` |
+
+A quote can pass the first two checks and still be read wrongly, for example when it describes a plan and not a capability in use.
+
 Keep the evidence types apart in every count. A reported incident is not a controlled demonstration, and a policy statement is not an incident. The matrix counts each type in its own column.
 
 ## Citations and evidence matrix
 
-`python miner.py export` writes two citation files from the coding sheet:
+`python miner.py export` writes two citation files:
 
-- `citations.md` holds one entry per code: a short key, the page, the type, the theme, the quote and a full reference.
-- `references.bib` holds one BibTeX entry per cited document. Use it in Zotero, Mendeley or LaTeX.
+- `citations_draft.md` holds one entry per code in the coding sheet, including codes that no human has verified. Do not treat it as a list of confirmed citations.
+- `citations_verified.md` holds human-verified codes only, with the reviewer name. Check the title, issuer, publication date, URL and page number against the original document before you publish. A citation is built from stored metadata, so a wrong title or an inferred issuer can still reach it.
+- `references.bib` holds one BibTeX entry per cited document from the verified codes. Use it in Zotero, Mendeley or LaTeX.
 
 A key looks like `certin-2025-technicalguidelines`. All codes from one document share a key.
 A document with no date in the file name, the page or the title page gets `nd`, and its reference shows `(n.d.)`.
@@ -221,7 +246,7 @@ Page numbers are PDF page numbers, not the number printed on the page. A cover p
 
 The same export writes `evidence_matrix.csv` and `evidence_matrix.md`. The matrix counts codes per theme and evidence type. It shows which themes have one code only, so you can see thin evidence before you draw a conclusion.
 
-The export also writes two readiness matrices. Both group codes into four pillars: policy and guidance, independent assurance, capability and spend, and observed incidents. The readiness level is the number of pillars that have a code (0 to 4). The matrix is a map of evidence coverage, not an official score, and it lists the source link for each document.
+The export also writes two evidence coverage matrices. Both group codes into four pillars: policy and guidance, independent assurance, capability and spend, and observed incidents. The `evidence_coverage_level` column is the number of pillars that have a code (0 to 4). It is a map of evidence coverage, not a national readiness score. One audit report and one policy document do not show national preparedness. An empty incident column means no public report was found, not that no incident happened. The matrix lists the source link for each document.
 
 - `india_readiness_matrix.csv` and `india_readiness_matrix.md` count human-verified codes only. This is the matrix to cite.
 - `india_readiness_matrix_draft.csv` and `india_readiness_matrix_draft.md` count every code, including unverified ones. Keep this as a working draft.
@@ -276,6 +301,9 @@ RBI and NCIIPC are not on the allowlist. RBI answers the `robots.txt` request wi
 - The allowlist is checked before a page, a sitemap, a linked detail page and every redirect hop is fetched. A redirect off the allowlist stops the download.
 - A host that resolves to a loopback, private, link-local, reserved or multicast address is refused. This blocks a public name that points back into a local network.
 - A failed DNS lookup fails closed.
+- The `robots.txt` request uses the same guarded download as a document: the allowlist and the address rule apply to every redirect hop, and the size is limited.
+- After a connection opens, the tool reads the address that really answered and refuses a local or private address before it reads the body. This is a connection-level check, not DNS pinning: the client still resolves the name itself.
+- Every streamed response is closed, including one that hit the size limit.
 - The per-host delay, `robots.txt` check, file-size limit and domain restriction are unchanged. Do not raise the speed to collect more.
 
 ## Reproducibility
@@ -298,15 +326,17 @@ To rebuild a dataset, use the same code version and the same hashes. A changed h
 - `data/exports/quality_report.csv` — documents that need a human look
 - `data/exports/coding_sheet.csv` — one row per evidence code with all fields and its verification status
 - `data/exports/final_evidence.csv` — verified codes only; the final research dataset
-- `data/exports/certin_advisories.csv`, `cag_audit_findings.csv`, `mod_drdo_ai.csv`, `sansad_qa.csv` — structured source records
+- `data/exports/certin_advisories.csv`, `cag_audit_findings.csv`, `mod_drdo_ai.csv`, `sansad_qa.csv` — candidate structured source records, each with its document, passage, page, URL and confirmation status
+- `data/exports/certin_advisories_confirmed.csv`, `cag_audit_findings_confirmed.csv`, `mod_drdo_ai_confirmed.csv`, `sansad_qa_confirmed.csv` — human-confirmed records only; use these in the final analysis
 - `data/exports/manifest.csv` — document URL, hash, collection date and extraction status
 - `data/exports/run_manifest.json` — software version, counts and verification totals
-- `data/exports/citations.md` — one reference per code, with the quote, the page and the access date
-- `data/exports/references.bib` — BibTeX entries for the documents that carry codes
+- `data/exports/citations_draft.md` — one reference per code, including unreviewed codes
+- `data/exports/citations_verified.md` — one reference per human-verified code, with the reviewer name
+- `data/exports/references.bib` — BibTeX entries for the documents that carry verified codes
 - `data/exports/evidence_matrix.csv` — counts per theme and evidence type
 - `data/exports/evidence_matrix.md` — the same matrix as a Markdown table
-- `data/exports/india_readiness_matrix.csv` — readiness pillars and levels per capability area, with source links
-- `data/exports/india_readiness_matrix.md` — the readiness matrix with a source link for each document
+- `data/exports/india_readiness_matrix.csv` — evidence coverage level per capability area, with source links
+- `data/exports/india_readiness_matrix.md` — the evidence coverage matrix with a source link for each document
 - `data/exports/summary.json` — counts by status, source, type, category and evidence code
 
 ## Document status

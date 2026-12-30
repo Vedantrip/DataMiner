@@ -85,8 +85,13 @@ class CiteTests(unittest.TestCase):
             db.add_evidence(conn, {"document_id": doc_id, "quote": "space assets",
                                    "page_number": 12}, "2026-01-01T00:00:00+00:00")
             written = cite.write(conn, Path(tmp) / "exports")
-            self.assertTrue(written["citations"].exists())
-            self.assertIn("space assets", written["citations"].read_text(encoding="utf-8"))
+            self.assertTrue(written["citations_draft"].exists())
+            self.assertIn(
+                "space assets", written["citations_draft"].read_text(encoding="utf-8")[:4000])
+            # The code is unreviewed, so the verified file names the missing step.
+            verified = written["citations_verified"].read_text(encoding="utf-8")
+            self.assertIn("No human-verified codes yet", verified)
+            self.assertNotIn("space assets", verified)
             conn.close()
 
 

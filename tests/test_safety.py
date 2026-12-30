@@ -50,9 +50,19 @@ class AddressTests(unittest.TestCase):
 class RedirectTests(unittest.TestCase):
     class Response:
         def __init__(self, status_code, headers=None, body=b"body"):
+            from types import SimpleNamespace
+
+            class Sock:
+                def getpeername(self):
+                    return ("93.184.216.34", 443, 0, 0)
+
             self.status_code = status_code
             self.headers = headers or {"Content-Type": "text/html"}
             self._body = body
+            # A real response carries the socket that answered the request.
+            self.raw = SimpleNamespace(
+                _connection=SimpleNamespace(sock=Sock()))
+            self.closed = False
 
         def iter_content(self, chunk_size=65536):
             yield self._body

@@ -25,6 +25,8 @@ from .extract import (
     issuer_for,
     normalise_date,
     published_date_from_meta,
+    published_date_from_text,
+    title_from_text,
     safe_filename,
     sha256_bytes,
 )
@@ -171,9 +173,10 @@ def process_one(source: Source, ctx: Context) -> tuple[dict, list[str]]:
     pages = 0
     title = ""
     meta: dict[str, str] = {}
-    if "pdf" in content_type or body[:4] == b"%PDF":
+    is_pdf = "pdf" in content_type or body[:4] == b"%PDF"
+    if is_pdf:
         text, pages, pdf_title, error = extract_pdf(local_path)
-        title = pdf_title or local_path.name
+        title = pdf_title or title_from_text(text) or local_path.name
         if error:
             messages.append(f"[WARN] {source.url} - {error}")
             record["status"] = "failed_extract"
@@ -198,6 +201,10 @@ def process_one(source: Source, ctx: Context) -> tuple[dict, list[str]]:
     published = published_date_from_meta(meta)
     if not published:
         published = normalise_date(meta.get("citation_date")) or date_from_url(result.final_url)
+    if not published and is_pdf:
+        # Web pages often hold dates in menus and footers, so the text
+        # fallback runs on PDF covers only.
+        published = published_date_from_text(text)
 
     categories, hits, scores = classify(text, ctx.keywords)
     record.update(
@@ -301,7 +308,9 @@ def cmd_mine(args) -> int:
     workers = max(1, int(args.workers or cfg.settings["workers"]))
     ctx = Context(
         cfg=cfg,
-        robots=RobotsCache(cfg.settings["user_agent"]),
+        robots=RobotsCache(
+            cfg.settings["user_agent"], guard=discover.allowlist_guard(cfg)
+        ),
         throttle=HostThrottle(args.delay if args.delay is not None else cfg.settings["delay_seconds"]),
         keywords=cfg.keywords or DEFAULT_KEYWORDS,
         digests=db.digest_index(conn),
@@ -381,7 +390,9 @@ def domain_sources(cfg: Config) -> list[Source]:
 
 def run_discovery(cfg: Config, conn, args) -> int:
     """Find document URLs for each source and add them to the discovery queue."""
-    robots = RobotsCache(cfg.settings["user_agent"])
+    robots = RobotsCache(
+        cfg.settings["user_agent"], guard=discover.allowlist_guard(cfg)
+    )
     throttle = HostThrottle(
         getattr(args, "delay", None) if getattr(args, "delay", None) is not None else cfg.settings["delay_seconds"]
     )
@@ -546,8 +557,11 @@ def cmd_verify(args) -> int:
     cfg = load_config(args.config)
     conn = db.connect(cfg.db_path)
     result = verify.check_quotes(conn)
+    checks = verify.ladder(conn, result)
     conn.close()
     for line in verify.report_lines(result):
+        print(line)
+    for line in verify.ladder_lines(checks):
         print(line)
     problems = result[verify.WRONG_PAGE] + result[verify.MISSING] + result[verify.NO_TEXT]
     return 1 if problems else 0
@@ -591,6 +605,43 @@ def _print_exports(written: dict[str, Path]) -> None:
     print("\nExported:")
     for name, path in written.items():
         print(f"  {name:12} {path}")
+
+
+def cmd_record_status(args) -> int:
+    """A named human confirms or rejects one structured collector record."""
+    cfg = load_config(args.config)
+    conn = db.connect(cfg.db_path)
+    if args.list:
+        for row in conn.execute(
+            "SELECT id, collector, document_id, confirmation, confirmed_by, "
+            "SUBSTR(fields, 1, 90) AS fields FROM source_records ORDER BY id DESC "
+            "LIMIT ?", (int(args.limit or 20),)
+        ):
+            print(f"  {row['id']:4} doc {str(row['document_id'] or '-'):<4} "
+                  f"{row['collector']:<8} {row['confirmation'] or 'unreviewed':<11} "
+                  f"{row['confirmed_by'] or '-'}")
+            print(f"       {row['fields']}")
+        conn.close()
+        return 0
+    if args.id is None or not args.status:
+        print("Give --id and --status (unreviewed, confirmed or rejected).")
+        conn.close()
+        return 1
+    if args.status != "unreviewed" and not args.by:
+        print("Give --by with the reviewer name. A record needs a named human reviewer.")
+        conn.close()
+        return 1
+    changed = db.set_record_confirmation(
+        conn, args.id, args.status, reviewed_by=args.by or "", now=now_iso(),
+    )
+    print(f"Record {args.id}: {args.status}" if changed else f"Record {args.id} not found.")
+    if not changed:
+        conn.close()
+        return 1
+    if not args.no_export:
+        _print_exports(export.export_all(conn, cfg.export_dir))
+    conn.close()
+    return 0
 
 
 def cmd_records(args) -> int:
@@ -656,19 +707,30 @@ def cmd_evidence_status(args) -> int:
             print(f"       {row['quote']}")
         conn.close()
         return 0
-    if args.id is None or not args.status:
-        print("Give --id and --status (unreviewed, verified or rejected).")
+    if args.id is None or not (args.status or args.context or args.source):
+        print("Give --id and at least one of --status, --context or --source "
+              "(--status is unreviewed, verified or rejected).")
         conn.close()
         return 1
     if not args.by:
         print("Give --by with the reviewer name. A code needs a named human reviewer.")
         conn.close()
         return 1
-    changed = db.set_evidence_verification(
-        conn, args.id, args.status, reviewed_by=args.by, now=now_iso(),
-        relevance=args.relevance,
-    )
-    print(f"Evidence {args.id}: {args.status}" if changed else f"Evidence {args.id} not found.")
+    changed = False
+    if args.status:
+        changed = db.set_evidence_verification(
+            conn, args.id, args.status, reviewed_by=args.by, now=now_iso(),
+            relevance=args.relevance,
+        )
+        print(f"Evidence {args.id}: {args.status}" if changed else f"Evidence {args.id} not found.")
+    if args.context or args.source:
+        db.set_evidence_checks(
+            conn, args.id, context=True if args.context else None,
+            source=True if args.source else None, reviewed_by=args.by, now=now_iso(),
+        )
+        print(f"Evidence {args.id}: context checked {bool(args.context)}, "
+              f"source checked {bool(args.source)}")
+        changed = True
     if not changed:
         conn.close()
         return 1
@@ -826,10 +888,26 @@ def build_parser() -> argparse.ArgumentParser:
     stat_ev.add_argument("--status", choices=list(db.VERIFICATION_STATUSES), default=None)
     stat_ev.add_argument("--by", default="", help="Reviewer name")
     stat_ev.add_argument("--relevance", default=None, help="Why the quote matters")
+    stat_ev.add_argument("--context", action="store_true",
+                         help="Mark the surrounding passage as checked")
+    stat_ev.add_argument("--source", action="store_true",
+                         help="Mark the original file and issuer as checked")
     stat_ev.add_argument("--list", action="store_true", help="Show the current status")
     stat_ev.add_argument("--limit", type=int, default=20)
     stat_ev.add_argument("--no-export", action="store_true")
     stat_ev.set_defaults(func=cmd_evidence_status)
+
+    stat_rec = sub.add_parser(
+        "record-status", help="Confirm or reject a structured collector record"
+    )
+    stat_rec.add_argument("--config", default=argparse.SUPPRESS)
+    stat_rec.add_argument("--id", type=int, default=None)
+    stat_rec.add_argument("--status", choices=list(db.RECORD_CONFIRMATIONS), default=None)
+    stat_rec.add_argument("--by", default="", help="Reviewer name")
+    stat_rec.add_argument("--list", action="store_true", help="Show record statuses")
+    stat_rec.add_argument("--limit", type=int, default=20)
+    stat_rec.add_argument("--no-export", action="store_true")
+    stat_rec.set_defaults(func=cmd_record_status)
 
     exp = sub.add_parser("export", help="Write CSV, JSONL and summary files")
     exp.add_argument("--config", default=argparse.SUPPRESS)
@@ -855,7 +933,8 @@ def main(argv=None) -> int:
     if not hasattr(args, "limit"):
         args.limit = None
     for flag in ("refresh", "retry_failed", "dry_run", "export_only", "no_export",
-                 "discover", "no_discovered", "domains", "approve", "reject", "open"):
+                 "discover", "no_discovered", "domains", "approve", "reject", "open",
+                 "context", "source"):
         if not hasattr(args, flag):
             setattr(args, flag, False)
     for value in ("mode", "max_pages", "max_urls"):

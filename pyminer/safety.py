@@ -84,6 +84,52 @@ def check_public_url(url: str, *, allow_private: bool = False,
     return result
 
 
+def peer_address(response) -> str | None:
+    """The address the HTTP client really connected to, or None.
+
+    The name was resolved once for check_public_url. The client resolves it
+    again when it connects, so the answer can differ. This reads the address
+    of the open socket, which is the one that answered.
+    """
+    raw = getattr(response, "raw", None)
+    for holder in (getattr(raw, "_connection", None), raw):
+        sock = getattr(holder, "sock", None) if holder is not None else None
+        if sock is None:
+            continue
+        try:
+            return str(sock.getpeername()[0])
+        except (OSError, AttributeError, IndexError, TypeError):
+            continue
+    # Older urllib3 wraps the socket deeper in the response object.
+    sock = getattr(getattr(getattr(raw, "_fp", None), "fp", None), "raw", None)
+    sock = getattr(sock, "_sock", None)
+    if sock is not None:
+        try:
+            return str(sock.getpeername()[0])
+        except (OSError, AttributeError, IndexError, TypeError):
+            return None
+    return None
+
+
+def check_peer_address(response, url: str, *,
+                       allow_private: bool = False) -> tuple[bool, str]:
+    """Stop a response from a local or private address.
+
+    This is a connection-level check, not DNS pinning. It runs after the
+    connection opens and before the body is read, so a name that changes its
+    answer between the check and the request cannot pass data back.
+    """
+    if allow_private:
+        return True, ""
+    host = (urlparse(url).hostname or "").lower()
+    address = peer_address(response)
+    if not address:
+        return False, f"Could not confirm the address that answered for {host}."
+    if not _ip_is_public(address):
+        return False, f"Blocked local or private address that answered for {host}: {address}"
+    return True, ""
+
+
 def clear_cache() -> None:
     with _LOCK:
         _CACHE.clear()

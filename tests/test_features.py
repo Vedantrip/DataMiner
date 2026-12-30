@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pyminer import cli, db, fetch, ocr, readiness, search, verify
+from pyminer import cite, cli, collectors, db, fetch, ocr, readiness, safety, search, verify
 from pyminer.config import load_config
 
 
@@ -224,6 +224,28 @@ class QuoteCheckTests(unittest.TestCase):
         wrong = [p for p in result["problems"] if p["status"] == verify.WRONG_PAGE][0]
         self.assertEqual(wrong["found_page"], 2)
 
+    def test_ladder_keeps_the_five_checks_apart(self):
+        self._code("The audit covered the budget.", 1)
+        row = verify.ladder(self.conn)[0]
+        self.assertTrue(row[verify.TEXT_VERIFIED])
+        self.assertTrue(row[verify.PAGE_VERIFIED])
+        self.assertFalse(row[verify.CONTEXT_VERIFIED])
+        self.assertFalse(row[verify.SOURCE_VERIFIED])
+        self.assertFalse(row[verify.RESEARCH_VERIFIED])
+
+        evidence_id = row["evidence_id"]
+        db.set_evidence_checks(self.conn, evidence_id, context=True, source=True,
+                               reviewed_by="vt", now="2026-01-02T00:00:00+00:00")
+        db.set_evidence_verification(
+            self.conn, evidence_id, "verified", reviewed_by="vt",
+            now="2026-01-02T00:00:00+00:00", relevance="Shows the budget review")
+        row = verify.ladder(self.conn)[0]
+        self.assertTrue(row[verify.CONTEXT_VERIFIED])
+        self.assertTrue(row[verify.SOURCE_VERIFIED])
+        self.assertTrue(row[verify.RESEARCH_VERIFIED])
+        lines = "\n".join(verify.ladder_lines(verify.ladder(self.conn)))
+        self.assertIn("Research verified", lines)
+
     def test_document_without_text(self):
         empty_id = db.upsert_document(self.conn, {
             "url": "https://mod.gov.in/files/empty.pdf", "title": "Empty",
@@ -236,22 +258,188 @@ class QuoteCheckTests(unittest.TestCase):
 
 
 class RobotsRuleTests(unittest.TestCase):
-    def _allows(self, status: int) -> bool:
-        class Response:
-            status_code = status
-            text = ""
-        with mock.patch.object(fetch.requests, "get", return_value=Response()):
+    def _allows(self, status: int, ok: bool = True) -> bool:
+        result = fetch.FetchResult(
+            ok=ok, url="https://files.example.in/robots.txt",
+            body=b"", status_code=status,
+        )
+        with mock.patch.object(fetch, "fetch", return_value=result) as guarded:
             cache = fetch.RobotsCache("test-agent", check_addresses=False)
-            return cache.allows("https://files.example.in/a.pdf")[0]
+            allowed = cache.allows("https://files.example.in/a.pdf")[0]
+        self.assertTrue(guarded.called, "robots.txt must use the guarded download")
+        return allowed
 
     def test_missing_robots_txt_allows(self):
         # A file host answers 403 for a robots.txt that is not there.
-        self.assertTrue(self._allows(403))
-        self.assertTrue(self._allows(404))
+        self.assertTrue(self._allows(403, ok=False))
+        self.assertTrue(self._allows(404, ok=False))
 
     def test_rate_limit_and_server_error_block(self):
-        self.assertFalse(self._allows(429))
-        self.assertFalse(self._allows(503))
+        self.assertFalse(self._allows(429, ok=False))
+        self.assertFalse(self._allows(503, ok=False))
+
+    def test_failed_robots_request_blocks(self):
+        result = fetch.FetchResult(
+            ok=False, url="https://files.example.in/robots.txt",
+            error="Could not confirm the address that answered for files.example.in.",
+        )
+        with mock.patch.object(fetch, "fetch", return_value=result):
+            cache = fetch.RobotsCache("test-agent", check_addresses=False)
+            allowed, reason = cache.allows("https://files.example.in/a.pdf")
+        self.assertFalse(allowed)
+        self.assertIn("could not be checked", reason)
+
+    def test_robots_redirect_keeps_the_guard(self):
+        result = fetch.FetchResult(
+            ok=True, url="https://files.example.in/robots.txt", body=b"User-agent: *\n",
+            status_code=200,
+        )
+        with mock.patch.object(fetch, "fetch", return_value=result) as guarded:
+            cache = fetch.RobotsCache(
+                "test-agent", check_addresses=False, guard=lambda url: (False, "nope")
+            )
+            cache.allows("https://files.example.in/a.pdf")
+        self.assertIs(guarded.call_args.kwargs["guard"], cache.guard)
+        self.assertEqual(guarded.call_args.kwargs["max_redirects"], 3)
+
+
+class CitationSplitTests(unittest.TestCase):
+    def test_draft_and_verified_citations_stay_apart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "data" / "test.sqlite3")
+            first = db.upsert_document(conn, {
+                "url": "https://mod.gov.in/files/a.pdf", "title": "Policy Note",
+                "issuer": "Ministry of Defence", "published_date": "2025-01-01",
+                "status": "collected", "extracted_text": "policy text",
+            })
+            second = db.upsert_document(conn, {
+                "url": "https://mod.gov.in/files/b.pdf", "title": "Audit Report",
+                "issuer": "Ministry of Defence", "published_date": "2024-01-01",
+                "status": "collected", "extracted_text": "audit text",
+            })
+            good = db.add_evidence(conn, {
+                "document_id": first, "quote": "alpha policy line", "theme": "ai_governance",
+                "evidence_type": "policy_statement", "page_number": 3,
+                "research_relevance": "Shows the rule",
+            }, "2026-01-01T00:00:00+00:00")
+            db.add_evidence(conn, {
+                "document_id": second, "quote": "beta audit line", "theme": "assurance_and_audit",
+                "evidence_type": "audit_finding",
+            }, "2026-01-01T00:00:00+00:00")
+            db.set_evidence_verification(
+                conn, good, "verified", reviewed_by="vt", now="2026-01-02T00:00:00+00:00")
+
+            paths = cite.write(conn, Path(tmp) / "exports")
+            draft = paths["citations_draft"].read_text(encoding="utf-8")
+            verified = paths["citations_verified"].read_text(encoding="utf-8")
+            bib = paths["references"].read_text(encoding="utf-8")
+            self.assertIn("alpha policy line", draft)
+            self.assertIn("beta audit line", draft)
+            self.assertIn("alpha policy line", verified)
+            self.assertNotIn("beta audit line", verified)
+            self.assertIn("verified by vt", verified)
+            self.assertEqual(bib.count("@techreport"), 1)
+            self.assertIn("a.pdf", bib)
+            conn.close()
+
+
+class CollectorProvenanceTests(unittest.TestCase):
+    def test_record_keeps_source_and_needs_human_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "data" / "test.sqlite3")
+            text = (
+                "[PAGE 1]\n\nThe Ministry of Defence uses artificial intelligence "
+                "for predictive maintenance of aircraft engines across the fleet.\n"
+            )
+            doc_id = db.upsert_document(conn, {
+                "url": "https://mod.gov.in/files/ar.pdf", "title": "Annual Report",
+                "issuer": "Ministry of Defence", "status": "collected",
+                "extracted_text": text,
+            })
+            counts = collectors.build_records(
+                conn, "2026-01-01T00:00:00+00:00", collector=collectors.MOD_DRDO)
+            self.assertGreaterEqual(counts[collectors.MOD_DRDO], 1)
+            row = collectors.record_rows(conn, collectors.MOD_DRDO)[0]
+            self.assertEqual(row["document_id"], doc_id)
+            self.assertEqual(row["page"], 1)
+            self.assertEqual(row["source_url"], "https://mod.gov.in/files/ar.pdf")
+            self.assertIn("artificial intelligence", row["passage"])
+            self.assertEqual(row["confirmation"], "unreviewed")
+            self.assertEqual(
+                collectors.record_rows(conn, collectors.MOD_DRDO, confirmed_only=True), [])
+
+            self.assertTrue(db.set_record_confirmation(
+                conn, row["record_id"], "confirmed", reviewed_by="vt",
+                now="2026-01-02T00:00:00+00:00"))
+            confirmed = collectors.record_rows(conn, collectors.MOD_DRDO, confirmed_only=True)
+            self.assertEqual(len(confirmed), 1)
+            self.assertEqual(confirmed[0]["confirmed_by"], "vt")
+
+            # A rebuild replaces the parsed fields but keeps the human decision.
+            collectors.build_records(
+                conn, "2026-01-03T00:00:00+00:00", collector=collectors.MOD_DRDO)
+            self.assertEqual(
+                len(collectors.record_rows(conn, collectors.MOD_DRDO, confirmed_only=True)), 1)
+            conn.close()
+
+
+class PeerCheckTests(unittest.TestCase):
+    @staticmethod
+    def _response(ip):
+        from types import SimpleNamespace
+
+        class Sock:
+            def getpeername(self):
+                return (ip, 443, 0, 0)
+
+        return SimpleNamespace(raw=SimpleNamespace(_connection=SimpleNamespace(sock=Sock())))
+
+    def test_private_peer_is_refused(self):
+        ok, reason = safety.check_peer_address(
+            self._response("127.0.0.1"), "https://mod.gov.in/a.pdf")
+        self.assertFalse(ok)
+        self.assertIn("private", reason)
+
+    def test_public_peer_is_allowed(self):
+        ok, _ = safety.check_peer_address(
+            self._response("93.184.216.34"), "https://mod.gov.in/a.pdf")
+        self.assertTrue(ok)
+
+    def test_unknown_peer_fails_closed(self):
+        from types import SimpleNamespace
+        ok, _ = safety.check_peer_address(
+            SimpleNamespace(raw=SimpleNamespace()), "https://mod.gov.in/a.pdf")
+        self.assertFalse(ok)
+
+    def test_stream_is_closed_when_size_limit_is_hit(self):
+        from types import SimpleNamespace
+
+        class Response:
+            status_code = 200
+            headers = {"Content-Type": "application/pdf"}
+
+            def __init__(self):
+                self.closed = False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size):
+                yield b"a" * 10
+                yield b"b" * 10
+
+            def close(self):
+                self.closed = True
+
+        response = Response()
+        session = SimpleNamespace(get=lambda *args, **kwargs: response)
+        result = fetch.fetch(
+            "https://mod.gov.in/a.pdf", session, fetch.HostThrottle(0),
+            max_bytes=5, allow_private=True,
+        )
+        self.assertFalse(result.ok)
+        self.assertIn("byte limit", result.error)
+        self.assertTrue(response.closed)
 
 
 class DomainSourceTests(unittest.TestCase):

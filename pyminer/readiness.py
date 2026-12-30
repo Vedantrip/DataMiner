@@ -48,7 +48,7 @@ AREA_NAMES = {
 CSV_COLUMNS = (
     "theme", "capability_area", "policy_codes", "assurance_codes",
     "capability_codes", "incident_codes", "other_codes", "pillars_covered",
-    "readiness_level", "readiness_label", "codes_total", "verified_codes",
+    "evidence_coverage_level", "coverage_label", "codes_total", "verified_codes",
     "documents", "source_links",
 )
 
@@ -139,8 +139,9 @@ def build(conn: sqlite3.Connection, verified_only: bool = False) -> dict:
             "incident_codes": counts_for_theme["incident"],
             "other_codes": counts_for_theme[OTHER_PILLAR],
             "pillars_covered": covered,
-            "readiness_level": covered,
-            "readiness_label": level_label(covered),
+            # This counts pillars with a code. It is not a readiness score.
+            "evidence_coverage_level": covered,
+            "coverage_label": level_label(covered),
             "codes_total": sum(counts_for_theme.values()),
             "verified_codes": verified[theme],
             "documents": len(docs),
@@ -150,7 +151,7 @@ def build(conn: sqlite3.Connection, verified_only: bool = False) -> dict:
             ),
             "sources": docs,
         })
-    table_rows.sort(key=lambda row: (-row["readiness_level"], -row["codes_total"], row["capability_area"]))
+    table_rows.sort(key=lambda row: (-row["evidence_coverage_level"], -row["codes_total"], row["capability_area"]))
 
     covered_rows = [row for row in table_rows if row["theme"] != "(untagged)"]
     untagged = next((row for row in table_rows if row["theme"] == "(untagged)"), None)
@@ -161,7 +162,7 @@ def build(conn: sqlite3.Connection, verified_only: bool = False) -> dict:
         "total_documents": sum(1 for doc in {doc["document_id"]: doc for row in table_rows for doc in row["sources"]}.values()),
         "verified_codes": sum(row["verified_codes"] for row in table_rows),
         "untagged": untagged,
-        "weak_areas": [row["capability_area"] for row in covered_rows if row["readiness_level"] <= 1],
+        "weak_areas": [row["capability_area"] for row in covered_rows if row["evidence_coverage_level"] <= 1],
         "built_on": datetime.now(timezone.utc).date().isoformat(),
         "verified_only": bool(verified_only),
     }
@@ -180,15 +181,15 @@ def markdown(table: dict) -> str:
     if not table["total_codes"]:
         if verified_only:
             return (
-                "# India readiness matrix\n\n"
+                "# India evidence coverage matrix\n\n"
                 "No human-verified codes yet. Open the review screen (the link on "
                 "the dashboard, or `python miner.py review`) and press Verify on a "
                 "code. The draft file `india_readiness_matrix_draft.md` shows every code.\n"
             )
-        return "# India readiness matrix\n\nNo evidence codes yet. Code a quote first.\n"
-    title = "# India readiness matrix"
+        return "# India evidence coverage matrix\n\nNo evidence codes yet. Code a quote first.\n"
+    title = "# India evidence coverage matrix"
     if not verified_only:
-        title = "# India readiness matrix (draft, all codes)"
+        title = "# India evidence coverage matrix (draft, all codes)"
     if verified_only:
         intro = (
             f"Built on {table['built_on']} from "
@@ -214,7 +215,8 @@ def markdown(table: dict) -> str:
         "## What this matrix measures",
         "",
         "The matrix shows which kinds of proof this corpus holds for each "
-        "capability area. It does not give an official readiness score.",
+        "capability area. The evidence coverage level is not a national "
+        "readiness score, and it is not an official measure.",
         "",
         "- **Policy and guidance:** a document states a rule, plan or standard.",
         "- **Independent assurance:** an audit or review records a finding.",
@@ -222,16 +224,18 @@ def markdown(table: dict) -> str:
         "budget or test.",
         "- **Observed incidents:** a document reports an incident that happened.",
         "",
-        "The readiness level is the number of pillars that have at least one "
-        "code: 0 no evidence, 1 stated only, 2 partly evidenced, 3 broadly "
+        "The evidence coverage level is the number of pillars that have at least "
+        "one code: 0 no evidence, 1 stated only, 2 partly evidenced, 3 broadly "
         "evidenced, 4 covered by all four pillars.",
         "",
-        "Read the level with care. A pillar with one code is thin evidence. "
-        "A level of 4 means every pillar has a code, not that India is ready.",
+        "Read the level with care. One audit report and one policy document do "
+        "not establish national preparedness. A level of 4 means every pillar has "
+        "a code, not that India is ready. An empty incident column means no public "
+        "report was found, not that no incident happened.",
         "",
         "## Matrix",
         "",
-        "| Capability area | Policy | Assurance | Capability and spend | Incidents | Other | Readiness | Documents |",
+        "| Capability area | Policy | Assurance | Capability and spend | Incidents | Other | Evidence coverage | Documents |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for row in table["rows"]:
@@ -239,7 +243,7 @@ def markdown(table: dict) -> str:
             f"| {row['capability_area']} | {_cell(row['policy_codes'])} "
             f"| {_cell(row['assurance_codes'])} | {_cell(row['capability_codes'])} "
             f"| {_cell(row['incident_codes'])} | {_cell(row['other_codes'])} "
-            f"| {row['readiness_level']} - {row['readiness_label']} "
+            f"| {row['evidence_coverage_level']} - {row['coverage_label']} "
             f"| {row['documents']} |"
         )
     lines.extend(["", "## Evidence gaps", ""])
@@ -260,8 +264,9 @@ def markdown(table: dict) -> str:
     lines.extend(["", "## Sources per capability area", ""])
     for row in table["rows"]:
         lines.append(
-            f"### {row['capability_area']} - readiness {row['readiness_level']} "
-            f"({row['readiness_label']}), {row['codes_total']} code(s)"
+            f"### {row['capability_area']} - evidence coverage "
+            f"{row['evidence_coverage_level']} ({row['coverage_label']}), "
+            f"{row['codes_total']} code(s)"
         )
         lines.append("")
         if not row["sources"]:
